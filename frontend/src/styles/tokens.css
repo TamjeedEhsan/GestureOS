@@ -24,7 +24,7 @@
   /* Colors: roles (components use these, not the raw palette) */
   --color-primary: var(--lime);    /* main actions: dominant accent */
   --color-secondary: var(--coral); /* second option, used sparingly */
-  --color-highlight: var(--orange);/* small highlights only */
+  
 
   /* Typography */
   --font-body: 'Inter', system-ui, sans-serif;
@@ -40,7 +40,6 @@
   --space-7: 4rem;     /* 64px */
 
   /* Shape, depth and motion */
-  --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 20px;
   --radius-pill: 999px;

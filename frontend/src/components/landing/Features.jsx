@@ -1,3 +1,4 @@
+import Card from '../Card.jsx'
 import './Features.css'
 
 const features = [
@@ -21,10 +22,9 @@ function Features() {
       <h2 className="features__heading">What you can do</h2>
       <div className="features__grid">
         {features.map((feature) => (
-          <article key={feature.title} className="feature-card">
-            <h3 className="feature-card__title">{feature.title}</h3>
-            <p className="feature-card__text">{feature.text}</p>
-          </article>
+          <Card key={feature.title} title={feature.title}>
+            <p>{feature.text}</p>
+          </Card>
         ))}
       </div>
     </section>
