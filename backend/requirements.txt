@@ -2,3 +2,5 @@ mediapipe==0.10.21
 numpy<2
 pyautogui
 pycaw; sys_platform == "win32"
+fastapi
+uvicorn[standard]
