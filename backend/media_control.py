@@ -1,57 +1,49 @@
-import time
-import cv2
-import pyautogui
-
-pyautogui.PAUSE = 0
-
-
 class MediaController:
+    """Hold a hand shape for a moment to play/pause, skip, or go back."""
+
     GESTURES = {
         (1, 1, 1, 1): ("Play/Pause", "playpause"),
         (1, 0, 0, 0): ("Next track", "nexttrack"),
         (1, 1, 0, 0): ("Previous track", "prevtrack"),
     }
+    MESSAGE_SECONDS = 1.5
 
-    def __init__(self, hold_time=0.7, cooldown=1.5):
+    def __init__(self, system, hold_time=0.7, cooldown=1.5):
+        self.system = system
         self.hold_time = hold_time
         self.cooldown = cooldown
+        self.reset()
+
+    def reset(self):
         self.current = None
         self.start = 0
         self.progress = 0
-        self.last_trigger = 0
+        self.last_trigger = float("-inf")
         self.message = ""
-        self.msg_time = 0
+        self.msg_time = float("-inf")
 
-    def update(self, fingers):
-        now = time.time()
+    def activate(self):
+        self.reset()
+
+    def deactivate(self):
+        self.reset()
+
+    def update(self, hand, now):
+        fingers = hand.fingers if hand is not None else [0, 0, 0, 0, 0]
         gesture = self.GESTURES.get(tuple(fingers[1:]))
 
         if gesture is None or now - self.last_trigger < self.cooldown:
             self.current, self.progress = None, 0
-            return
+        else:
+            if gesture != self.current:
+                self.current, self.start = gesture, now
+            self.progress = min((now - self.start) / self.hold_time, 1)
+            if self.progress >= 1:
+                self.system.press_key(gesture[1])
+                self.last_trigger = now
+                self.message, self.msg_time = gesture[0], now
+                self.current, self.progress = None, 0
 
-        if gesture != self.current:
-            self.current, self.start = gesture, now
-
-        self.progress = min((now - self.start) / self.hold_time, 1)
-        if self.progress >= 1:
-            pyautogui.press(gesture[1])
-            self.last_trigger = now
-            self.message, self.msg_time = gesture[0], now
-            self.current, self.progress = None, 0
-
-    def draw(self, frame):
-        for i, text in enumerate(["Open palm: Play/Pause",
-                                  "Index only: Next",
-                                  "Peace sign: Previous"]):
-            cv2.putText(frame, text, (10, 30 + i * 28),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
-
-        if self.progress > 0:
-            w = int(200 * self.progress)
-            cv2.rectangle(frame, (10, 125), (210, 145), (255, 255, 255), 2)
-            cv2.rectangle(frame, (10, 125), (10 + w, 145), (0, 255, 0), cv2.FILLED)
-
-        if time.time() - self.msg_time < 1.5 and self.message:
-            cv2.putText(frame, self.message, (10, 190),
-                        cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 255), 3)
+        shown = self.message if now - self.msg_time < self.MESSAGE_SECONDS else ""
+        return {"gesture": self.current[0] if self.current else None,
+                "progress": self.progress, "message": shown}

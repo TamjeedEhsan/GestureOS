@@ -1,6 +1,47 @@
 import math
+from dataclasses import dataclass
+
 import cv2
 import mediapipe as mp
+
+PINCH_RATIO = 0.3     # thumb and index tip closer than this share of the palm = a pinch
+
+
+@dataclass
+class Hand:
+    """One tracked hand, in the form the engine and the controls use."""
+    landmarks: list      # 21 entries [index, x, y] in pixels
+    fingers: list        # [thumb, index, middle, ring, pinky], each 1 (up) or 0 (down)
+    frame_w: int
+    frame_h: int
+
+    @property
+    def tip(self):
+        """Pixel position of the index fingertip."""
+        return self.landmarks[8][1], self.landmarks[8][2]
+
+    @property
+    def palm(self):
+        """Wrist to middle-finger knuckle, in pixels. Used to judge hand size."""
+        return max(self.distance(0, 9), 1.0)
+
+    @property
+    def pinch_ratio(self):
+        """Thumb-to-index distance as a share of the palm size."""
+        return self.distance(4, 8) / self.palm
+
+    @property
+    def pinching(self):
+        return self.pinch_ratio < PINCH_RATIO
+
+    def distance(self, a, b):
+        return math.hypot(self.landmarks[a][1] - self.landmarks[b][1],
+                          self.landmarks[a][2] - self.landmarks[b][2])
+
+    def normalized(self):
+        """The 21 points as [x, y] between 0 and 1, for sending to the page."""
+        return [[round(x / self.frame_w, 4), round(y / self.frame_h, 4)]
+                for _, x, y in self.landmarks]
 
 
 class HandTracker:
@@ -26,6 +67,22 @@ class HandTracker:
         self.previous_landmarks = None
         self.previous_fingers = None
         self.missed_frames = 0
+
+    def track(self, frame, draw=False):
+        """Detect hands in one frame. Returns a list of Hand objects (empty when none).
+
+        One hand for now. For two hands, the smoothing state (previous_landmarks and
+        previous_fingers) has to become one state per hand.
+        """
+        self.find_hands(frame, draw=draw)
+        landmarks = self.get_landmarks(frame)
+        if not landmarks:
+            return []
+        h, w = frame.shape[:2]
+        return [Hand(landmarks, self.fingers_up(landmarks), w, h)]
+
+    def close(self):
+        self.hands.close()
 
     def find_hands(self, frame, draw=True):
         """Detect hands and draw their skeleton."""

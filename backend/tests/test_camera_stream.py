@@ -1,84 +1,12 @@
 import base64
-import sys
 import threading
 import time
-import types
 
 import cv2
 import numpy as np
-import pytest
 
 import camera_stream
 from camera_stream import CameraStream
-
-# 21 made-up hand points (0..1): wrist low in the picture, index fingertip up high
-POINTS = [(0.5, 0.5)] * 21
-POINTS[0] = (0.5, 0.9)
-POINTS[6], POINTS[8] = (0.5, 0.5), (0.5, 0.2)
-
-
-@pytest.fixture
-def world(monkeypatch):
-    """Fake webcam and fake MediaPipe, so the test needs no hardware."""
-    state = {"hand": True, "can_open": True, "released": False, "tracker_closed": False,
-             "open_now": 0, "max_open": 0, "release_delay": 0, "read_error": None,
-             "tracker_error": None, "fingers": None}
-
-    class FakeHands:
-        def __init__(self, **kwargs):
-            if state["tracker_error"]:
-                raise state["tracker_error"]
-
-        def process(self, rgb):
-            if not state["hand"]:
-                return types.SimpleNamespace(multi_hand_landmarks=None)
-            points = [types.SimpleNamespace(x=x, y=y) for x, y in POINTS]
-            return types.SimpleNamespace(
-                multi_hand_landmarks=[types.SimpleNamespace(landmark=points)])
-
-        def close(self):
-            state["tracker_closed"] = True
-
-    mediapipe = types.ModuleType("mediapipe")
-    mediapipe.solutions = types.SimpleNamespace(
-        hands=types.SimpleNamespace(Hands=FakeHands, HAND_CONNECTIONS=[]),
-        drawing_utils=types.SimpleNamespace(draw_landmarks=lambda *a, **k: None))
-    monkeypatch.setitem(sys.modules, "mediapipe", mediapipe)
-    monkeypatch.delitem(sys.modules, "hand_tracking", raising=False)   # re-import with the fake
-
-    class FakeCapture:
-        def __init__(self, *args):
-            self.opened = state["can_open"]
-            state["open_now"] += 1
-            state["max_open"] = max(state["max_open"], state["open_now"])
-
-        def set(self, *args):
-            pass
-
-        def isOpened(self):
-            return self.opened
-
-        def read(self):
-            if state["read_error"]:
-                raise state["read_error"]
-            time.sleep(0.005)
-            frame = np.full((360, 640, 3), 90, np.uint8)
-            frame[:, :320] = 200                      # left half bright, so a flip is visible
-            return True, frame
-
-        def release(self):
-            time.sleep(state["release_delay"])
-            state["open_now"] -= 1
-            state["released"] = True
-
-    monkeypatch.setattr(camera_stream.cv2, "VideoCapture", FakeCapture)
-
-    # Optionally pretend the hand is in a given pose, whatever the fake points look like.
-    import hand_tracking
-    real_fingers_up = hand_tracking.HandTracker.fingers_up
-    monkeypatch.setattr(hand_tracking.HandTracker, "fingers_up",
-                        lambda self, lm: state["fingers"] or real_fingers_up(self, lm))
-    return state
 
 
 def wait_for(condition, seconds=3):
@@ -215,4 +143,62 @@ def test_leaving_and_coming_back_quickly_never_opens_the_camera_twice(world):
         assert world["max_open"] == 1
     finally:
         leaving.join()
+        cam.release()
+
+
+class RecordingEngine:
+    """An engine stand-in, to check how CameraStream uses the real interface."""
+
+    def __init__(self, width, height, fail_at=None):
+        self.size, self.frames, self.closed, self.fail_at = (width, height), 0, False, fail_at
+
+    def process(self, frame, now):
+        self.frames += 1
+        if self.fail_at and self.frames >= self.fail_at:
+            raise RuntimeError("engine crashed")
+        events = ["redo"] if self.frames == 2 else []
+        return {"mode": "keyboard", "armed": False, "hands": [], "fingers": [],
+                "state": {"hover": "Q"}, "events": events}
+
+    def close(self):
+        self.closed = True
+
+
+def test_the_engine_is_built_from_the_real_frame_size_and_its_result_is_published(world):
+    engines = []
+    cam = CameraStream(engine_factory=lambda w, h: engines.append(RecordingEngine(w, h)) or engines[-1])
+    cam.acquire()
+    try:
+        assert wait_for(lambda: cam.event()["seq"] == 1)
+        frame = cam.latest()
+        assert engines[0].size == (640, 360)
+        assert frame["mode"] == "keyboard" and frame["state"] == {"hover": "Q"}
+        assert cam.event()["name"] == "redo"
+    finally:
+        cam.release()
+    assert wait_for(lambda: engines[0].closed and world["released"])
+
+
+def test_an_engine_crash_is_reported_and_everything_is_given_back(world):
+    engines = []
+    cam = CameraStream(engine_factory=lambda w, h: engines.append(RecordingEngine(w, h, fail_at=3)) or engines[-1])
+    cam.acquire()
+    try:
+        assert wait_for(lambda: cam.error is not None)
+        assert "engine crashed" in cam.error
+        assert wait_for(lambda: engines[0].closed and world["released"])
+    finally:
+        cam.release()
+
+
+def test_an_engine_that_cannot_be_built_gives_the_camera_back(world):
+    def broken(width, height):
+        raise RuntimeError("no model")
+
+    cam = CameraStream(engine_factory=broken)
+    cam.acquire()
+    try:
+        assert wait_for(lambda: cam.error is not None and "no model" in cam.error)
+        assert wait_for(lambda: world["released"])
+    finally:
         cam.release()

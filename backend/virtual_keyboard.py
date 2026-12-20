@@ -1,10 +1,14 @@
-import cv2
-
 class VirtualKeyboard:
-    def __init__(self, frame_w, top=70, key_h=60):
+    """An on-screen keyboard. Hover a key with the index finger and pinch to press it.
+
+    It types into its own text (not into other programs).
+    """
+
+    def __init__(self, frame_w, top=70, key_h=60, frame_h=None):
         rows = ["QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"]
         key_w = frame_w // 11
-        self.keys = []  
+        self.frame_w, self.frame_h = frame_w, frame_h
+        self.keys = []
 
         for r, row in enumerate(rows):
             x0 = (frame_w - len(row) * key_w) // 2
@@ -21,7 +25,19 @@ class VirtualKeyboard:
         self.text = ""
         self.hover = None
         self.was_pinching = False
-        self.flash = 0  
+        self.flash = 0      # counts down after a press, so the key can light up for a moment
+
+    def activate(self):
+        self.hover, self.was_pinching, self.flash = None, False, 0
+
+    def deactivate(self):
+        pass
+
+    def layout(self):
+        """Every key as [label, left, top, right, bottom], as shares of the picture (0 to 1).
+        Needs frame_h."""
+        return [[label, x1 / self.frame_w, y1 / self.frame_h, x2 / self.frame_w, y2 / self.frame_h]
+                for label, x1, y1, x2, y2 in self.keys]
 
     def _key_at(self, x, y):
         for label, x1, y1, x2, y2 in self.keys:
@@ -37,31 +53,17 @@ class VirtualKeyboard:
         else:
             self.text += label
 
-    def update(self, x, y, pinching):
+    def update(self, hand, now):
+        if self.flash > 0:
+            self.flash -= 1
+        x, y, pinching = (hand.tip + (hand.pinching,)) if hand is not None else (-1, -1, False)
+
+        pressed = None
         if not pinching:
             self.hover = self._key_at(x, y)
         elif not self.was_pinching and self.hover:
-            self._press(self.hover)
+            pressed = self.hover
+            self._press(pressed)
             self.flash = 6
         self.was_pinching = pinching
-
-    def draw(self, frame):
-        overlay = frame.copy()
-        for label, x1, y1, x2, y2 in self.keys:
-            color = (90, 90, 90)
-            if label == self.hover:
-                color = (0, 255, 0) if self.flash > 0 else (0, 200, 255)
-            cv2.rectangle(overlay, (x1, y1), (x2, y2), color, cv2.FILLED)
-        cv2.addWeighted(overlay, 0.6, frame, 0.4, 0, frame)  # semi-transparent keys
-
-        for label, x1, y1, x2, y2 in self.keys:
-            cv2.rectangle(frame, (x1, y1), (x2, y2), (200, 200, 200), 1)
-            cv2.putText(frame, label, (x1 + 8, y1 + 38),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
-
-        cv2.rectangle(frame, (0, 0), (frame.shape[1], 50), (40, 40, 40), cv2.FILLED)
-        cv2.putText(frame, self.text[-30:] + "|", (10, 35),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2)
-
-        if self.flash > 0:
-            self.flash -= 1
+        return {"hover": self.hover, "text": self.text, "pressed": pressed, "flash": self.flash}

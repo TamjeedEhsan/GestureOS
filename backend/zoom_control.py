@@ -1,28 +1,42 @@
-import cv2
 import numpy as np
 
 
 class ZoomController:
-    def __init__(self, min_ratio=0.25, max_ratio=1.4, max_zoom=5.0):
+    """The distance between thumb and index sets the screen zoom. Pinky up locks it.
+
+    The zoom the hand asks for is smooth (level). The screen only zooms in whole steps,
+    so a step is changed once the level has moved clearly past the halfway point.
+    """
+
+    def __init__(self, system=None, min_ratio=0.25, max_ratio=1.4, max_zoom=5.0):
+        self.system = system
         self.level = 1.0
+        self.steps = 1
         self.min_ratio, self.max_ratio = min_ratio, max_ratio
         self.max_zoom = max_zoom
 
-    def update(self, ratio, locked):
-        if locked:
-            return
-        target = float(np.interp(ratio, (self.min_ratio, self.max_ratio), (1.0, self.max_zoom)))
-        self.level += (target - self.level) * 0.2    
+    def activate(self):
+        pass        # the zoom stays as it is when you come back to this mode
 
-    def apply(self, frame):
-        if self.level <= 1.01:
-            return frame
-        h, w = frame.shape[:2]
-        new_w, new_h = int(w / self.level), int(h / self.level)
-        x1, y1 = (w - new_w) // 2, (h - new_h) // 2
-        crop = frame[y1:y1 + new_h, x1:x1 + new_w]
-        return cv2.resize(crop, (w, h))
+    def deactivate(self):
+        pass        # ...and when you leave it, so you can use the mouse on the zoomed screen
 
-    def draw(self, frame):
-        cv2.putText(frame, f"Zoom: {self.level:.1f}x", (10, 40),
-                    cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+    def reset(self):
+        """Give the screen back at normal size."""
+        self.level, self.steps = 1.0, 1
+        if self.system is not None:
+            self.system.reset_zoom()
+
+    def update(self, hand, now):
+        locked = False
+        if hand is not None:
+            locked = hand.fingers[4] == 1
+            if not locked:
+                target = float(np.interp(hand.pinch_ratio, (self.min_ratio, self.max_ratio),
+                                         (1.0, self.max_zoom)))
+                self.level += (target - self.level) * 0.2
+                if abs(self.level - self.steps) >= 0.6:
+                    self.steps = min(int(self.max_zoom), max(1, round(self.level)))
+                    if self.system is not None:
+                        self.system.set_zoom(self.steps)
+        return {"level": self.level, "steps": self.steps, "locked": locked}

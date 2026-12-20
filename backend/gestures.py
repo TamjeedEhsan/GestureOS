@@ -58,3 +58,24 @@ class GestureReader:
             self._last_fired = None
 
         return {"pose": pose, "pen": pose == "pen", "command": command}
+
+
+class DrawMode:
+    """Draw mode as the engine sees it. The drawing itself lives in the page; this only
+    says what the hand is doing, and sends undo and redo when they are asked for."""
+
+    def __init__(self):
+        self.reader = GestureReader()
+
+    def activate(self):
+        self.reader = GestureReader()
+
+    def deactivate(self):
+        pass
+
+    def update(self, hand, now):
+        result = self.reader.update(hand.fingers if hand is not None else None, now)
+        state = {"pose": result["pose"], "pen": result["pen"]}
+        if result["command"]:
+            state["events"] = [result["command"]]
+        return state
