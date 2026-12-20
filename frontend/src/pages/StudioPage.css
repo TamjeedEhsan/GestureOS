@@ -1,0 +1,44 @@
+.studio {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-5);
+}
+
+/* Everything on the page shares one centered column */
+.studio > * {
+  width: 100%;
+  max-width: 880px;
+}
+
+.studio__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+}
+
+.studio__title {
+  margin: 0;
+  font-size: clamp(1.6rem, 4vw, 2.2rem);
+}
+
+.studio__mode {
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-pill);
+  background: var(--color-primary);
+  color: var(--color-text-on-accent);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.studio__note {
+  margin: 0;
+  text-align: center;
+  font-size: 0.95rem;
+}
+
+.studio--empty {
+  text-align: center;
+}
