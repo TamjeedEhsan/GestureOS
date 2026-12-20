@@ -10,9 +10,15 @@
   flex-wrap: wrap;
   justify-content: center;
   gap: var(--space-3);
+  max-width: 640px;
 }
 
 .color-palette__swatch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
   min-width: 44px;
   height: 44px;
   padding: 0;
@@ -30,7 +36,8 @@
 }
 
 /* The chosen swatch gets a ring: a gap in the page color, then a dark line */
-.color-palette__swatch[aria-pressed='true'] {
+.color-palette__swatch[aria-pressed='true'],
+.color-palette__swatch--selected {
   box-shadow:
     0 0 0 3px var(--color-bg),
     0 0 0 5px var(--color-text);
@@ -45,6 +52,30 @@
   font-family: var(--font-body);
   font-size: 0.9rem;
   font-weight: 600;
+}
+
+/* "Pick any color": a rainbow circle with a plus until a color is chosen */
+.color-palette__swatch--custom {
+  background: var(
+    --swatch,
+    conic-gradient(#ff4d4d, #ffd23f, #35d07f, #3fd5ff, #3d7bff, #b45cff, #ff6fb5, #ff4d4d)
+  );
+  color: var(--color-near-black, #171a16);
+  font-size: 1.4rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* The real color input covers the swatch but is invisible, so a click opens the picker */
+.color-palette__picker {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
 }
 
 .color-palette__selected {

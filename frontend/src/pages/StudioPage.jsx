@@ -1,9 +1,10 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import CameraScreen from '../components/studio/CameraScreen.jsx'
 import ColorPalette from '../components/studio/ColorPalette.jsx'
 import Instructions from '../components/studio/Instructions.jsx'
-import { PALETTE } from '../lib/palette.js'
+import { createDrawing } from '../lib/drawing.js'
+import { CUSTOM_ID, DEFAULT_CUSTOM_COLOR, PALETTE } from '../lib/palette.js'
 import './StudioPage.css'
 
 const modeLabels = {
@@ -16,6 +17,48 @@ function StudioPage() {
   const hands = searchParams.get('hands')
   const mode = modeLabels[hands]
   const [colorId, setColorId] = useState(PALETTE[0].id)
+  const [customColor, setCustomColor] = useState(DEFAULT_CUSTOM_COLOR)
+  const [drawing] = useState(createDrawing)
+  const [notice, setNotice] = useState('')
+
+  // What the pen draws with: a color, or the eraser
+  const tool = useMemo(() => {
+    if (colorId === CUSTOM_ID) return { color: customColor, erase: false }
+    const choice = PALETTE.find((color) => color.id === colorId)
+    return { color: choice.value, erase: choice.value === null }
+  }, [colorId, customColor])
+
+  // Undo, redo, clear and save. Used by both the keyboard and the hand gestures.
+  const runCommand = useCallback(
+    (name) => {
+      if (name === 'undo') setNotice(drawing.undo() ? 'Undo' : 'Nothing to undo')
+      else if (name === 'redo') setNotice(drawing.redo() ? 'Redo' : 'Nothing to redo')
+      else if (name === 'clear') {
+        drawing.clear()
+        setNotice('Canvas cleared')
+      } else if (name === 'save') setNotice(drawing.save() ? 'Drawing saved' : 'Nothing to save')
+    },
+    [drawing],
+  )
+
+  // Keyboard shortcuts: U, R, C and S
+  useEffect(() => {
+    const keys = { u: 'undo', r: 'redo', c: 'clear', s: 'save' }
+    function handleKey(event) {
+      if (event.ctrlKey || event.metaKey || event.altKey) return // leave Ctrl+S, Ctrl+R etc. alone
+      const command = keys[event.key.toLowerCase()]
+      if (command) runCommand(command)
+    }
+    window.addEventListener('keydown', handleKey)
+    return () => window.removeEventListener('keydown', handleKey)
+  }, [runCommand])
+
+  // Hide the message again after a moment
+  useEffect(() => {
+    if (!notice) return
+    const timer = setTimeout(() => setNotice(''), 1500)
+    return () => clearTimeout(timer)
+  }, [notice])
 
   // Opened without choosing: do not switch the webcam on, ask for a choice first.
   if (!mode) {
@@ -42,9 +85,25 @@ function StudioPage() {
         </p>
       )}
 
-      <CameraScreen />
-      <ColorPalette selectedId={colorId} onSelect={setColorId} />
-      <Instructions />
+      <div className="studio__layout">
+        <aside className="studio__side studio__side--left">
+          <Instructions group="modes" />
+        </aside>
+
+        <div className="studio__center">
+          <CameraScreen drawing={drawing} tool={tool} onCommand={runCommand} notice={notice} />
+          <ColorPalette
+            selectedId={colorId}
+            onSelect={setColorId}
+            customColor={customColor}
+            onCustomChange={setCustomColor}
+          />
+        </div>
+
+        <aside className="studio__side studio__side--right">
+          <Instructions group="canvas" />
+        </aside>
+      </div>
     </section>
   )
 }

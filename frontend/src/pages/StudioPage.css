@@ -1,14 +1,68 @@
+/* The Studio is wider than the rest of the site, so the camera can be big.
+   It is centered on the page even though its parent is narrower. */
 .studio {
+  position: relative;
+  left: 50%;
+  transform: translateX(-50%);
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: var(--space-5);
+  width: min(1600px, calc(100vw - 2 * var(--space-5)));
 }
 
-/* Everything on the page shares one centered column */
 .studio > * {
   width: 100%;
+}
+
+.studio__header,
+.studio__note {
   max-width: 880px;
+}
+
+/* Instructions on the left, camera in the middle, instructions on the right */
+.studio__layout {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr) 200px;
+  grid-template-areas: 'left center right';
+  align-items: start;
+  gap: var(--space-6);
+}
+
+.studio__side--left {
+  grid-area: left;
+}
+
+.studio__side--right {
+  grid-area: right;
+}
+
+.studio__center {
+  grid-area: center;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5); /* space between the screen and the colors */
+}
+
+/* Narrower windows: camera on top, the two lists side by side underneath */
+@media (max-width: 1000px) {
+  .studio__layout {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas:
+      'center center'
+      'left right';
+    gap: var(--space-5);
+  }
+}
+
+@media (max-width: 600px) {
+  .studio__layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'center'
+      'left'
+      'right';
+  }
 }
 
 .studio__header {

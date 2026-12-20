@@ -112,3 +112,36 @@
     animation: none;
   }
 }
+
+
+/* The drawing sits exactly on top of the video and lets clicks through */
+.camera-screen__drawing {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+/* Short message such as "Undo" or "Canvas cleared" */
+.camera-screen__notice {
+  position: absolute;
+  bottom: var(--space-4);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-pill);
+  background: rgba(23, 26, 22, 0.8);
+  color: var(--color-text-inverse);
+  font-size: 0.9rem;
+  font-weight: 600;
+  animation: notice-in var(--transition-med) both;
+}
+
+@keyframes notice-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+}

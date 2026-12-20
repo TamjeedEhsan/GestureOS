@@ -2,24 +2,63 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import Button from '../Button.jsx'
 import { useAgent } from '../../hooks/useAgent.js'
 import { createFramePainter } from '../../lib/framePainter.js'
+import { createGestureReader } from '../../lib/gestures.js'
 import './CameraScreen.css'
 
 // The big screen in the middle of the Studio. It connects to the agent as soon as it
 // appears, shows the webcam picture with the hand skeleton, and explains what is wrong
 // when the camera cannot start.
-function CameraScreen() {
+//
+// drawing:   the drawing to draw on (see lib/drawing.js)
+// tool:      { color, erase } - what the pen draws with right now
+// onCommand: called with 'undo' or 'redo' when a gesture asks for it
+// notice:    a short message to show on the screen, or ''
+function CameraScreen({ drawing, tool, onCommand, notice }) {
   const canvasRef = useRef(null)
+  const drawingCanvasRef = useRef(null)
   const paintRef = useRef(null)
+  const gestureRef = useRef(createGestureReader())
   const [handVisible, setHandVisible] = useState(false)
+
+  // The frame handler runs about 30 times a second, so it reads the newest tool and
+  // callback from refs instead of being rebuilt every time they change.
+  const toolRef = useRef(tool)
+  const onCommandRef = useRef(onCommand)
+  useEffect(() => {
+    toolRef.current = tool
+    onCommandRef.current = onCommand
+  }, [tool, onCommand])
 
   useEffect(() => {
     paintRef.current = createFramePainter(canvasRef.current)
   }, [])
 
-  const handleFrame = useCallback((frame) => {
-    paintRef.current?.(frame)
-    setHandVisible(frame.hands.length > 0)
-  }, [])
+  // Connect the drawing to the transparent canvas on top of the video.
+  useEffect(() => {
+    drawing.attach(drawingCanvasRef.current)
+    return () => drawing.attach(null)
+  }, [drawing])
+
+  const handleFrame = useCallback(
+    (frame) => {
+      paintRef.current?.(frame)
+      const hand = frame.hands[0]
+      setHandVisible(Boolean(hand))
+
+      drawing.resize(frame.width, frame.height)
+      const fingers = hand ? frame.fingers[0] : null
+      const { pen, command } = gestureRef.current(fingers, performance.now() / 1000)
+
+      if (command) {
+        onCommandRef.current?.(command)
+      } else if (pen) {
+        drawing.addPoint(hand[8], toolRef.current) // point 8 is the tip of the index finger
+      } else {
+        drawing.endStroke()
+      }
+    },
+    [drawing],
+  )
 
   const { status, message, retry } = useAgent(handleFrame)
   const live = status === 'live'
@@ -32,6 +71,8 @@ function CameraScreen() {
         role="img"
         aria-label="Live webcam view with hand tracking"
       />
+      {/* Transparent layer on top of the video that holds the drawing */}
+      <canvas ref={drawingCanvasRef} className="camera-screen__drawing" aria-hidden="true" />
 
       {live && (
         <>
@@ -46,6 +87,12 @@ function CameraScreen() {
             {handVisible ? 'Hand detected' : 'Show your hand'}
           </span>
         </>
+      )}
+
+      {notice && (
+        <span key={notice} className="camera-screen__notice" role="status">
+          {notice}
+        </span>
       )}
 
       {!live && (
