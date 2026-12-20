@@ -40,6 +40,7 @@ def health():
 async def send_frames(ws: WebSocket):
     """Send every new camera frame to the page, as fast as they arrive."""
     last_id = 0
+    last_seq = camera.event()["seq"]    # only commands that happen from now on
     while True:
         if camera.error:
             await ws.send_json({"type": "error", "message": camera.error})
@@ -47,7 +48,13 @@ async def send_frames(ws: WebSocket):
         frame = camera.latest()
         if frame and frame["id"] != last_id:
             last_id = frame["id"]
-            await ws.send_json(frame)
+            # Frames can be skipped when the page is slow, so a command is attached to the
+            # next frame that is sent, and only once per page.
+            event = camera.event()
+            command = None
+            if event["seq"] > last_seq:
+                command, last_seq = event["name"], event["seq"]
+            await ws.send_json({**frame, "state": {**frame["state"], "command": command}})
         await asyncio.sleep(0.005)
 
 
@@ -83,6 +90,9 @@ async def websocket_endpoint(ws: WebSocket):
             if kind == "ping":
                 await ws.send_json({"type": "pong", "time": time.time()})
             elif kind == "start":
+                if streaming is not None and streaming.done():     # it ended after an error
+                    await stop_streaming(streaming)
+                    streaming = None
                 if streaming is None:
                     camera.acquire()
                     streaming = asyncio.create_task(send_frames(ws))
@@ -102,4 +112,4 @@ async def websocket_endpoint(ws: WebSocket):
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host=HOST, port=PORT)
+    uvicorn.run(app, host=HOST, port=PORT)

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import Button from '../Button.jsx'
 import { useAgent } from '../../hooks/useAgent.js'
 import { createFramePainter } from '../../lib/framePainter.js'
-import { createGestureReader } from '../../lib/gestures.js'
 import './CameraScreen.css'
 
 // The big screen in the middle of the Studio. It connects to the agent as soon as it
@@ -11,13 +10,12 @@ import './CameraScreen.css'
 //
 // drawing:   the drawing to draw on (see lib/drawing.js)
 // tool:      { color, erase } - what the pen draws with right now
-// onCommand: called with 'undo' or 'redo' when a gesture asks for it
+// onCommand: called with 'undo' or 'redo' when the agent reports a gesture
 // notice:    a short message to show on the screen, or ''
 function CameraScreen({ drawing, tool, onCommand, notice }) {
   const canvasRef = useRef(null)
   const drawingCanvasRef = useRef(null)
   const paintRef = useRef(null)
-  const gestureRef = useRef(createGestureReader())
   const [handVisible, setHandVisible] = useState(false)
 
   // The frame handler runs about 30 times a second, so it reads the newest tool and
@@ -46,12 +44,12 @@ function CameraScreen({ drawing, tool, onCommand, notice }) {
       setHandVisible(Boolean(hand))
 
       drawing.resize(frame.width, frame.height)
-      const fingers = hand ? frame.fingers[0] : null
-      const { pen, command } = gestureRef.current(fingers, performance.now() / 1000)
+      // The agent decides what the hand is doing (drawing, undo, redo); the page just reacts.
+      const { pen = false, command = null } = frame.state ?? {}
 
       if (command) {
         onCommandRef.current?.(command)
-      } else if (pen) {
+      } else if (pen && hand) {
         drawing.addPoint(hand[8], toolRef.current) // point 8 is the tip of the index finger
       } else {
         drawing.endStroke()
