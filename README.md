@@ -7,8 +7,6 @@ and control media playback.
 Everything runs on your own computer. Nothing is uploaded and nothing is hosted online. The camera picture never leaves
 the machine.
 
-> Add your own demo GIFs here, for example `docs/media/draw.gif`, and link them with `![Drawing](docs/media/draw.gif)`.
-
 ## What it does
 
 | Mode | Gestures (short version) | Needs computer control |
@@ -22,6 +20,26 @@ the machine.
 
 **Emergency stop:** in any computer mode, hold a **fist for 2 seconds**. Controls switch off and you are back in Draw.
 `Esc` on the page, the **Stop** button, and `Ctrl+C` in the agent's terminal also stop everything.
+
+## Application
+
+### Drawing
+
+Draw in the air with your index finger.
+
+![Drawing demo](docs/media/drawing.gif)
+
+### Keyboard
+
+Point at a key and pinch to press it.
+
+![Keyboard demo](docs/media/keyboard.gif)
+
+### Mouse
+
+Move the cursor with your index finger and pinch to click.
+
+![Mouse demo](docs/media/mouse.gif)
 
 ## Quick start (Windows, PowerShell)
 
