@@ -37,6 +37,16 @@ class LiveAgent:
         self.session = session
         self.headers = {"Authorization": f"Bearer {session['token']}"}
 
+    def ticket(self):
+        reply = self.http.post("/api/v1/preview/ticket", headers=self.headers)
+        assert reply.status_code == 200, reply.text
+        return reply.json()["ticket"]
+
+    def preview(self, ticket=None, headers=ORIGIN):
+        """Open the camera picture the way an <img crossorigin> does: a ticket in the URL plus our Origin."""
+        return httpx.stream("GET", f"{self.base}/api/v1/preview", params={"ticket": ticket or self.ticket()},
+                            headers=headers, timeout=5)
+
     def websocket(self):
         ws = connect(f"ws://127.0.0.1:{self.port}/api/v1/ws", additional_headers=ORIGIN, open_timeout=5).__enter__()
         assert json.loads(ws.recv())["type"] == "connection_established"
@@ -72,10 +82,11 @@ def test_the_preview_is_an_endless_stream_of_jpegs_and_costs_nothing_when_closed
     live.http.post("/api/v1/engine/start", headers=live.headers)
     assert wait_for(lambda: live.service.status()["state"] == "running")
     assert live.service.preview.count == 0
-    with httpx.stream("GET", f"{live.base}/api/v1/preview", params={"key": live.session["preview_key"]}, timeout=5) as reply:
+    with live.preview() as reply:
         assert reply.status_code == 200
         assert reply.headers["content-type"].startswith("multipart/x-mixed-replace; boundary=")
         assert reply.headers["cache-control"] == "no-store"
+        assert reply.headers["referrer-policy"] == "no-referrer"
         pictures, buffer = [], b""
         for chunk in reply.iter_bytes():
             buffer += chunk
@@ -95,7 +106,7 @@ def test_the_preview_is_an_endless_stream_of_jpegs_and_costs_nothing_when_closed
 def test_the_preview_ends_when_tracking_stops(live, world):
     live.http.post("/api/v1/engine/start", headers=live.headers)
     assert wait_for(lambda: live.service.status()["state"] == "running")
-    with httpx.stream("GET", f"{live.base}/api/v1/preview", headers=live.headers, timeout=5) as reply:
+    with live.preview() as reply:
         iterator = reply.iter_bytes()
         next(iterator)
         threading.Timer(0.2, lambda: live.http.post("/api/v1/engine/stop", headers=live.headers)).start()
@@ -134,7 +145,7 @@ def test_shutting_down_with_pages_and_a_preview_open_gives_the_camera_back_quick
     live.http.post("/api/v1/engine/start", headers=live.headers)
     ws = live.websocket()
     read_until(ws, "hand_landmarks")
-    stream = httpx.stream("GET", f"{live.base}/api/v1/preview", headers=live.headers, timeout=5)
+    stream = live.preview()
     reply = stream.__enter__()
     next(reply.iter_bytes())
     start = time.time()
@@ -148,3 +159,76 @@ def test_shutting_down_with_pages_and_a_preview_open_gives_the_camera_back_quick
 def test_it_only_listens_on_localhost():
     import server
     assert server.HOST == "127.0.0.1"
+
+
+def start_and_open(live):
+    live.http.post("/api/v1/engine/start", headers=live.headers)
+    assert wait_for(lambda: live.service.status()["state"] == "running")
+
+
+def test_revoking_the_session_closes_an_open_preview_at_once(live, world):
+    start_and_open(live)
+    with live.preview() as reply:
+        iterator = reply.iter_bytes()
+        next(iterator)
+        assert wait_for(lambda: live.service.preview.count == 1)
+        start = time.time()
+        assert live.http.delete("/api/v1/session", headers=live.headers).status_code == 204
+        for _ in iterator:                       # the stream must end by itself, with the camera still running
+            pass
+        assert time.time() - start < 2
+    assert live.service.status()["state"] == "running"      # only the picture ended, not tracking
+    assert wait_for(lambda: live.service.preview.count == 0)
+    assert not live.service.preview.count
+
+
+def test_only_the_revoked_sessions_preview_is_closed(live, world):
+    start_and_open(live)
+    other = live.http.post("/api/v1/session", json={"code": PAIRING_CODE}).json()["session"]
+    other_headers = {"Authorization": f"Bearer {other['token']}"}
+    other_ticket = live.http.post("/api/v1/preview/ticket", headers=other_headers).json()["ticket"]
+    with live.preview() as mine, live.preview(other_ticket) as theirs:
+        mine_it, theirs_it = mine.iter_bytes(), theirs.iter_bytes()
+        next(mine_it)
+        next(theirs_it)
+        assert live.http.delete("/api/v1/session", headers=live.headers).status_code == 204
+        for _ in mine_it:
+            pass                                  # ends
+        assert len(next(theirs_it)) > 0           # the other session's picture keeps going
+
+
+def test_an_evicted_session_loses_its_preview(live, world):
+    start_and_open(live)
+    with live.preview() as reply:
+        iterator = reply.iter_bytes()
+        next(iterator)
+        for _ in range(8):                        # the store keeps 8 sessions: the 9th evicts the oldest
+            live.http.post("/api/v1/session", json={"code": PAIRING_CODE})
+        start = time.time()
+        for _ in iterator:
+            pass
+        assert time.time() - start < 2
+
+
+def test_a_copied_preview_url_does_not_open_the_camera(live, world):
+    start_and_open(live)
+    ticket = live.ticket()
+    with live.preview(ticket) as first:           # the real page opens it
+        assert first.status_code == 200
+        next(first.iter_bytes())
+        with live.preview(ticket) as copy:        # someone who copied the URL from the page source
+            assert copy.status_code == 401
+    other_site = live.preview(live.ticket(), headers={"Origin": "https://evil.example"})
+    with other_site as reply:
+        assert reply.status_code == 403
+    no_origin = live.preview(live.ticket(), headers={})
+    with no_origin as reply:
+        assert reply.status_code == 403           # a plain <img> on another site sends no Origin
+
+
+def test_a_session_cannot_use_a_ticket_after_disconnecting(live, world):
+    start_and_open(live)
+    ticket = live.ticket()
+    live.http.delete("/api/v1/session", headers=live.headers)
+    with live.preview(ticket) as reply:
+        assert reply.status_code == 401

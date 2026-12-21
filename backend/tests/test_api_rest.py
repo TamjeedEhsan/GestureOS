@@ -29,7 +29,9 @@ def test_pairing_gives_a_session(client):
     reply = client.post(f"{API}/session", json={"code": PAIRING_CODE})
     assert reply.status_code == 201
     session = reply.json()["session"]
-    assert session["scopes"] == ["basic"] and session["token"] and session["preview_key"]
+    assert session["scopes"] == ["basic"] and session["token"]
+    assert set(session) == {"token", "scopes"}                       # no long-lived picture key
+    assert reply.headers["cache-control"] == "no-store"
 
 
 def test_a_wrong_code_is_401_and_repeated_wrong_codes_are_locked_out_with_429(client):
@@ -78,7 +80,7 @@ def test_logging_out_ends_the_session(client):
 # --- authentication on every route ---------------------------------------------------------------------
 PROTECTED = [("GET", "/agent"), ("GET", "/engine"), ("POST", "/engine/start"), ("POST", "/engine/stop"),
              ("GET", "/modes"), ("POST", "/modes/draw/activate"), ("POST", "/modes/draw/deactivate"),
-             ("GET", "/settings"), ("PATCH", "/settings"), ("DELETE", "/session"), ("GET", "/preview")]
+             ("GET", "/settings"), ("PATCH", "/settings"), ("DELETE", "/session"), ("POST", "/preview/ticket")]
 
 
 @pytest.mark.parametrize("method,path", PROTECTED)
@@ -94,10 +96,10 @@ def test_bad_authorization_headers_are_refused(client, header):
     assert client.get(f"{API}/engine", headers={"Authorization": header}).status_code == 401
 
 
-def test_the_preview_key_cannot_be_used_as_a_token(client):
-    session, _ = pair(client)
-    reply = client.get(f"{API}/engine", headers={"Authorization": f"Bearer {session['preview_key']}"})
-    assert reply.status_code == 401
+def test_a_preview_ticket_cannot_be_used_as_a_token(client):
+    _, headers = pair(client)
+    ticket = client.post(f"{API}/preview/ticket", headers=headers).json()["ticket"]
+    assert client.get(f"{API}/engine", headers={"Authorization": f"Bearer {ticket}"}).status_code == 401
 
 
 # --- agent and engine ------------------------------------------------------------------------------------
@@ -114,7 +116,7 @@ def test_engine_status_when_stopped(client):
     reply = client.get(f"{API}/engine", headers=headers)
     assert reply.status_code == 200
     assert reply.json()["engine"] == {
-        "state": "stopped", "mode": "draw", "armed": False, "camera_index": 0, "frame": None, "fps": 0.0,
+        "state": "stopped", "mode": "draw", "armed": False, "max_hands": 1, "camera_index": 0, "frame": None, "fps": 0.0,
         "hand_present": False, "started_at": None, "error": None}
 
 
@@ -271,12 +273,96 @@ def test_the_camera_cannot_be_changed_while_running(client, world):
 
 
 # --- preview -----------------------------------------------------------------------------------------------------
+def ticket_for(client, headers):
+    reply = client.post(f"{API}/preview/ticket", headers=headers)
+    assert reply.status_code == 200, reply.text
+    return reply.json()["ticket"]
+
+
+def test_a_preview_ticket_is_short_lived_and_not_cached(client):
+    _, headers = pair(client)
+    reply = client.post(f"{API}/preview/ticket", headers=headers)
+    assert reply.status_code == 200 and reply.headers["cache-control"] == "no-store"
+    body = reply.json()
+    assert set(body) == {"ticket", "expires_in"} and body["expires_in"] <= 60
+    assert ticket_for(client, headers) != body["ticket"]
+
+
 def test_preview_needs_a_running_camera(client):
+    _, headers = pair(client)
+    reply = client.get(f"{API}/preview", params={"ticket": ticket_for(client, headers)})
+    assert reply.status_code == 409 and error_code(reply) == "engine_not_running"
+
+
+def test_the_preview_refuses_everything_but_a_ticket_from_our_page(client, service):
     session, headers = pair(client)
-    for reply in (client.get(f"{API}/preview", params={"key": session["preview_key"]}),
-                  client.get(f"{API}/preview", headers=headers)):
-        assert reply.status_code == 409 and error_code(reply) == "engine_not_running"
-    assert client.get(f"{API}/preview", params={"key": "wrong"}).status_code == 401
+    service.start()
+    assert wait_for(lambda: service.status()["state"] == "running")
+    good = ticket_for(client, headers)
+    # no Origin header: this is what a plain <img> on another website sends
+    from fastapi.testclient import TestClient
+    bare = TestClient(client.app, base_url="http://127.0.0.1:8000")          # sends no Origin at all
+    no_origin = bare.get(f"{API}/preview", params={"ticket": good})
+    assert no_origin.status_code == 403 and error_code(no_origin) == "origin_required"
+    evil = client.get(f"{API}/preview", params={"ticket": good}, headers={"origin": "https://evil.example"})
+    assert evil.status_code == 403 and error_code(evil) == "origin_not_allowed"
+    assert client.app.state.sessions.redeem_preview_ticket(good) is not None    # a refused page cannot burn it
+    # the session token is not a way in, and neither is a made-up or missing ticket
+    assert client.get(f"{API}/preview", headers=headers).status_code == 401
+    assert client.get(f"{API}/preview", params={"ticket": session["token"]}).status_code == 401
+    assert client.get(f"{API}/preview", params={"ticket": "wrong"}).status_code == 401
+    assert client.get(f"{API}/preview").status_code == 401
+    assert client.get(f"{API}/preview", params={"key": "anything"}).status_code == 401      # the old way is gone
+
+
+def test_a_ticket_is_used_up_even_when_the_camera_was_not_running(client):
+    _, headers = pair(client)
+    ticket = ticket_for(client, headers)
+    assert client.get(f"{API}/preview", params={"ticket": ticket}).status_code == 409
+    assert client.get(f"{API}/preview", params={"ticket": ticket}).status_code == 401
+
+
+def test_a_revoked_session_has_no_working_tickets(client, service):
+    _, headers = pair(client)
+    service.start()
+    assert wait_for(lambda: service.status()["state"] == "running")
+    ticket = ticket_for(client, headers)
+    assert client.delete(f"{API}/session", headers=headers).status_code == 204
+    assert client.get(f"{API}/preview", params={"ticket": ticket}).status_code == 401
+    assert client.post(f"{API}/preview/ticket", headers=headers).status_code == 401
+
+
+# --- developer docs -----------------------------------------------------------------------------------------------
+def test_openapi_and_docs_are_off_by_default(client):
+    for path in (f"{API}/openapi.json", f"{API}/docs", "/openapi.json", "/docs", "/redoc"):
+        reply = client.get(path)
+        assert reply.status_code == 404, path
+        assert error_code(reply) == "not_found"
+
+
+def test_the_dev_docs_flag_turns_openapi_on(service, sessions):
+    from fastapi.testclient import TestClient
+    from server import ALLOWED_ORIGINS, create_app
+    app = create_app(service=service, sessions=sessions, dev_docs=True)
+    with TestClient(app, base_url="http://127.0.0.1:8000", headers={"origin": ALLOWED_ORIGINS[0]}) as dev:
+        assert dev.get(f"{API}/openapi.json").status_code == 200
+        assert dev.get(f"{API}/docs").status_code == 200
+
+
+def test_the_dev_docs_flag_is_announced_in_the_banner(service, sessions):
+    from server import _banner
+    assert "Developer docs" not in _banner(sessions, service, 8000)
+    assert "Developer docs:  ON" in _banner(sessions, service, 8000, dev_docs=True)
+
+
+def test_the_command_line_has_a_dev_docs_flag_that_is_off_unless_given(monkeypatch):
+    import server
+    seen = []
+    monkeypatch.setattr(server, "create_app", lambda **kw: seen.append(kw) or object())
+    monkeypatch.setattr(server.uvicorn, "run", lambda *a, **k: None)
+    server.main([])
+    server.main(["--dev-docs"])
+    assert [kw["dev_docs"] for kw in seen] == [False, True]
 
 
 # --- error shapes and unknown routes ----------------------------------------------------------------------------------
@@ -289,12 +375,14 @@ def test_unknown_routes_and_methods_use_the_same_error_shape(client):
     assert set(missing.json()["error"]) == {"code", "message"}
 
 
-def test_no_endpoint_can_run_commands_or_code(client):
-    spec = client.get(f"{API}/openapi.json").json()
-    paths = sorted(spec["paths"])
+def test_no_endpoint_can_run_commands_or_code(service, sessions):
+    from fastapi.testclient import TestClient
+    from server import create_app
+    with TestClient(create_app(service=service, sessions=sessions, dev_docs=True), base_url="http://127.0.0.1:8000") as dev:
+        paths = sorted(dev.get(f"{API}/openapi.json").json()["paths"])
     assert paths == [f"{API}/agent", f"{API}/engine", f"{API}/engine/start", f"{API}/engine/stop",
                      f"{API}/modes", f"{API}/modes/{{mode}}/activate", f"{API}/modes/{{mode}}/deactivate",
-                     f"{API}/preview", f"{API}/session", f"{API}/settings", "/health"]
+                     f"{API}/preview", f"{API}/preview/ticket", f"{API}/session", f"{API}/settings", "/health"]
 
 
 # --- who may call ---------------------------------------------------------------------------------------------------------
@@ -332,3 +420,17 @@ def test_requests_for_other_host_names_are_refused_against_dns_rebinding(client)
 def test_requests_with_no_origin_still_need_a_token(client):
     bare = client.get(f"{API}/engine", headers={"origin": ""})
     assert bare.status_code in (401, 403)
+
+
+def test_a_picture_that_starts_after_its_session_ended_stops_at_once(service, sessions):
+    import asyncio
+    from server import mjpeg_stream
+    session = sessions.pair(PAIRING_CODE)
+    sessions.revoke(session)
+
+    async def collect():
+        registry, lock = {}, __import__("threading").Lock()
+        return [part async for part in mjpeg_stream(service.preview, session.id, sessions, registry, lock)], registry
+
+    parts, registry = asyncio.run(asyncio.wait_for(collect(), 2))
+    assert parts == [] and registry == {}                   # no frames sent, and nothing left registered

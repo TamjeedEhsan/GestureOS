@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import contextlib
 import logging
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -28,7 +29,7 @@ from starlette.websockets import WebSocketDisconnect
 from event_hub import AsyncSubscription
 from protocol import (API_VERSION, SETTING_LIMITS, ProtocolError, SettingsUpdate, encode,
                       error_message, message, now_ms, parse_client_message, AuthData)
-from security import (InvalidPairingCode, PairingLocked, SessionStore, SystemControlNotAllowed)
+from security import (InvalidPairingCode, PairingError, PairingLocked, SessionStore, SystemControlNotAllowed)
 from tracking_service import ServiceError, TrackingService
 
 logger = logging.getLogger(__name__)
@@ -94,10 +95,12 @@ class Connection:
 
 
 def create_app(service=None, sessions=None, allowed_origins=ALLOWED_ORIGINS,
-               allow_system_control=False, announce=None, port=PORT):
+               allow_system_control=False, announce=None, port=PORT, dev_docs=False):
     """Builds the agent. Everything it needs is passed in, so tests can use their own pieces.
 
-    announce(text) is called at startup with the pairing instructions (the agent prints them)."""
+    announce(text) is called at startup with the pairing instructions (the agent prints them).
+    dev_docs=True serves the OpenAPI description and a docs page (for developers; off by default,
+    because they need no sign-in and the agent has no reason to describe itself to strangers)."""
     if service is None:
         system = None
         if allow_system_control:
@@ -108,12 +111,14 @@ def create_app(service=None, sessions=None, allowed_origins=ALLOWED_ORIGINS,
         sessions = SessionStore(allow_system_control=service.system_control_available)
     allowed_origins = tuple(allowed_origins)
     connections = set()
+    previews = {}                       # session id -> the preview streams that session opened
+    previews_lock = threading.Lock()    # revoking runs in a worker thread, streams run in the event loop
 
     @asynccontextmanager
     async def lifespan(app):
         app.state.loop = asyncio.get_running_loop()
         if announce is not None:
-            announce(_banner(sessions, service, port))
+            announce(_banner(sessions, service, port, dev_docs))
         yield
         for connection in list(connections):
             with contextlib.suppress(Exception):
@@ -121,9 +126,11 @@ def create_app(service=None, sessions=None, allowed_origins=ALLOWED_ORIGINS,
             await connection.close(1001, "the agent is shutting down")
         await anyio.to_thread.run_sync(service.shutdown)
 
-    app = FastAPI(title="GestureOS agent", version=AGENT_VERSION, lifespan=lifespan,
-                  docs_url=None, redoc_url=None, openapi_url="/api/v1/openapi.json")
+    app = FastAPI(title="GestureOS agent", version=AGENT_VERSION, lifespan=lifespan, redoc_url=None,
+                  docs_url="/api/v1/docs" if dev_docs else None,
+                  openapi_url="/api/v1/openapi.json" if dev_docs else None)
     app.state.service, app.state.sessions, app.state.connections = service, sessions, connections
+    app.state.previews = previews
     started = time.monotonic()
 
     # CORS lets the allowed pages read answers. It does not cover WebSockets, so /ws checks
@@ -174,7 +181,7 @@ def create_app(service=None, sessions=None, allowed_origins=ALLOWED_ORIGINS,
     router = APIRouter(prefix="/api/v1", dependencies=[Depends(check_origin)])
 
     # --- session ----------------------------------------------------------------------------------
-    @router.post("/session", status_code=201)
+    @router.post("/session")
     def create_session(body: PairRequest):
         try:
             session = sessions.pair(body.code, body.system_control)
@@ -186,8 +193,8 @@ def create_app(service=None, sessions=None, allowed_origins=ALLOWED_ORIGINS,
         except SystemControlNotAllowed:
             raise ApiError(403, "system_control_disabled",
                            "This agent was started without system control. Restart it with --allow-system-control.")
-        return {"session": {"token": session.token, "preview_key": session.preview_key,
-                            "scopes": sorted(session.scopes)}}
+        return JSONResponse({"session": {"token": session.token, "scopes": sorted(session.scopes)}},
+                            status_code=201, headers={"Cache-Control": "no-store"})
 
     @router.delete("/session", status_code=204)
     def delete_session(session=Depends(bearer_session)):
@@ -195,11 +202,16 @@ def create_app(service=None, sessions=None, allowed_origins=ALLOWED_ORIGINS,
         return Response(status_code=204)
 
     def on_revoke(session):
-        """A session ended: close its WebSockets, and stop controlling the computer if nobody may."""
+        """A session ended: close its WebSockets and camera pictures, and stop controlling the
+        computer if nobody may."""
         loop = getattr(app.state, "loop", None)
         if loop is not None:
             for connection in [c for c in connections if c.session_id == session.id]:
                 asyncio.run_coroutine_threadsafe(connection.close(4401, "session ended"), loop)
+        with previews_lock:
+            streams = list(previews.get(session.id, ()))
+        for stream in streams:
+            stream.send(["end"])        # the picture stops now, not when the camera does
         if not sessions.has_system_session():
             service.revoke_system_control()
 
@@ -257,23 +269,36 @@ def create_app(service=None, sessions=None, allowed_origins=ALLOWED_ORIGINS,
         return {"settings": service.update_settings(body.changes())}
 
     # --- the camera picture ------------------------------------------------------------------------
+    @router.post("/preview/ticket")
+    def create_preview_ticket(session=Depends(bearer_session)):
+        """A ticket for ONE camera picture: it can go into an <img> URL because it works once, for
+        a few seconds, and only while this session lasts. Ask again for every (re)start of the picture."""
+        try:
+            ticket, seconds = sessions.issue_preview_ticket(session)
+        except PairingError:
+            raise ApiError(401, "unauthorized", "The session has ended. Pair again.", {"WWW-Authenticate": "Bearer"})
+        return JSONResponse({"ticket": ticket, "expires_in": seconds}, headers={"Cache-Control": "no-store"})
+
     @router.get("/preview")
-    async def preview(request: Request, key: str = ""):
-        """Motion JPEG: an endless multipart response that an <img> tag can show directly."""
-        if key:
-            session = sessions.authenticate_preview(key)
-            if session is None:
-                raise ApiError(401, "unauthorized", "Invalid preview key.")
-        else:
-            bearer_session(request)
+    async def preview(request: Request, ticket: str = ""):
+        """Motion JPEG: an endless multipart response that an <img crossorigin="anonymous"> tag can show.
+
+        It needs a ticket from POST /preview/ticket AND the Origin of our page, which a browser only
+        sends for a crossorigin image. A copied URL therefore opens nothing: the ticket is used up, and
+        another website cannot send our Origin."""
+        if request.headers.get("origin") is None:
+            raise ApiError(403, "origin_required", "The camera picture can only be opened by the GestureOS page.")
+        session = sessions.redeem_preview_ticket(ticket)
+        if session is None:
+            raise ApiError(401, "unauthorized", "That preview ticket is not valid. Ask for a new one.")
         if service.status()["state"] != "running":
             raise ApiError(409, "engine_not_running", "Start tracking first.")
         if service.preview.count >= MAX_PREVIEWS:
             raise ApiError(429, "too_many_previews", "Too many preview streams are open.")
         return StreamingResponse(
-            mjpeg_stream(service.preview),
+            mjpeg_stream(service.preview, session.id, sessions, previews, previews_lock),
             media_type=f"multipart/x-mixed-replace; boundary={PREVIEW_BOUNDARY}",
-            headers={"Cache-Control": "no-store"})
+            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
     app.include_router(router)
 
@@ -404,10 +429,15 @@ async def _receive_commands(connection):
                 return
 
 
-async def mjpeg_stream(hub):
-    """Yields the camera picture as a multipart stream until the camera stops or the viewer leaves."""
+async def mjpeg_stream(hub, session_id, sessions, registry, registry_lock):
+    """Yields the camera picture as a multipart stream until the camera stops, the viewer leaves,
+    or the session that opened it ends."""
     subscription = AsyncSubscription(hub, max_events=10)
+    with registry_lock:
+        registry.setdefault(session_id, set()).add(subscription)
     try:
+        if not sessions.is_active(session_id):      # revoked while the response was starting
+            return
         while True:
             events, jpeg = await subscription.get()
             if jpeg is not None:
@@ -416,25 +446,36 @@ async def mjpeg_stream(hub):
             if "end" in events or subscription.overflowed:
                 return
     finally:
+        with registry_lock:
+            streams = registry.get(session_id)
+            if streams is not None:
+                streams.discard(subscription)
+                if not streams:
+                    del registry[session_id]
         subscription.close()
 
 
-def _banner(sessions, service, port):
+def _banner(sessions, service, port, dev_docs=False):
     system = ("ON: pages that pair with system_control can control mouse, volume, zoom and media"
               if service.system_control_available else "off (start with --allow-system-control to enable)")
+    docs = (f"  Developer docs:  ON at http://{HOST}:{port}/api/v1/docs (no sign-in needed; for development only)\n"
+            if dev_docs else "")
     return (f"\nGestureOS agent  http://{HOST}:{port}\n"
             f"  Pairing code:    {sessions.pairing_code}\n"
-            f"  System control:  {system}\n")
+            f"  System control:  {system}\n{docs}")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="The local GestureOS agent.")
     parser.add_argument("--allow-system-control", action="store_true",
                         help="let paired pages control the mouse, volume, zoom and media")
+    parser.add_argument("--dev-docs", action="store_true",
+                        help="for developers: serve the OpenAPI description and docs page (off by default)")
     parser.add_argument("--port", type=int, default=PORT)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    app = create_app(allow_system_control=args.allow_system_control, announce=print, port=args.port)
+    app = create_app(allow_system_control=args.allow_system_control, announce=print, port=args.port,
+                     dev_docs=args.dev_docs)
     # timeout_graceful_shutdown: Ctrl+C must not wait for a preview stream that never ends.
     uvicorn.run(app, host=HOST, port=args.port, timeout_graceful_shutdown=3, log_level="warning")
 

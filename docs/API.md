@@ -21,7 +21,10 @@ The picture is only made while a preview is open. The browser draws the hand and
 1. The agent prints a **pairing code** in its terminal when it starts, for example `JZEM-5MPP`.
 2. The page asks the person for it once, and sends it to `POST /api/v1/session`.
 3. The answer holds a `token`. Send it as `Authorization: Bearer <token>` on every request, and as the first WebSocket message.
-4. `preview_key` only opens the picture, so it can sit in an image URL: `<img src="http://127.0.0.1:8000/api/v1/preview?key=...">`.
+4. The camera picture cannot send the token (an `<img>` tag has no headers), so the page asks `POST /api/v1/preview/ticket` for a **preview ticket** and puts that in the image URL (see Preview below).
+5. `DELETE /api/v1/session` ends the session for good (this is what Disconnect does): its token and tickets stop working, its WebSockets close with 4401, and its open camera pictures stop at once. Pairing is needed again.
+
+Sessions do not expire by themselves yet (they last until `DELETE /session`, eviction, or an agent restart).
 
 Rules: 5 wrong codes lock pairing for 60 seconds (`429` with `Retry-After`). At most 8 sessions exist, the oldest is dropped. Restarting the agent ends every session.
 
@@ -68,7 +71,8 @@ All need `Authorization: Bearer <token>` except `/health` and `POST /session`.
 | `POST /api/v1/modes/{mode}/deactivate` | Leave a mode, back to draw | 200 |
 | `GET /api/v1/settings` | Settings and their limits | 200 |
 | `PATCH /api/v1/settings` | Change settings | 200 |
-| `GET /api/v1/preview` | Camera picture (Motion JPEG) | 200 |
+| `POST /api/v1/preview/ticket` | One-use ticket for the camera picture | 200 |
+| `GET /api/v1/preview?ticket=...` | Camera picture (Motion JPEG) | 200 |
 
 Modes can only change while tracking runs (otherwise `409 engine_not_running`). Draw is the default mode: it cannot be deactivated, activate another mode instead. Stopping tracking always resets to draw.
 
@@ -84,7 +88,7 @@ GET /health
 ```
 POST /api/v1/session
 {"code":"JZEM-5MPP","system_control":true}
-201 {"session":{"token":"B7j2dpb3IPvwbApuPZgz_yjNVHgRuH2njcVG4UPuYyQ","preview_key":"LXbcjd_pywYg6HzqgbA5gA","scopes":["basic","system"]}}
+201 {"session":{"token":"B7j2dpb3IPvwbApuPZgz_yjNVHgRuH2njcVG4UPuYyQ","scopes":["basic","system"]}}
 
 401 {"error":{"code":"invalid_pairing_code","message":"That pairing code is wrong. Look at the agent's terminal."}}
 ```
@@ -97,16 +101,16 @@ GET /api/v1/agent
 
 ```
 POST /api/v1/engine/start
-202 {"changed":true,"engine":{"state":"starting","mode":"draw","armed":false,"camera_index":0,
+202 {"changed":true,"engine":{"state":"starting","mode":"draw","armed":false,"max_hands":1,"camera_index":0,
      "frame":null,"fps":0.0,"hand_present":false,"started_at":null,"error":null}}
 
 GET /api/v1/engine    (a moment later)
-200 {"engine":{"state":"running","mode":"draw","armed":false,"camera_index":0,
+200 {"engine":{"state":"running","mode":"draw","armed":false,"max_hands":1,"camera_index":0,
      "frame":{"width":1280,"height":720},"fps":28.4,"hand_present":true,
      "started_at":1797812084499,"error":null}}
 ```
 
-`state` is one of `stopped`, `starting`, `running`, `stopping`, `error`. After a failure:
+`state` is one of `stopped`, `starting`, `running`, `stopping`, `error`. `max_hands` is how many hands the engine tracks (1 today; a page should only offer two-hand features when it is 2 or more). After a failure:
 `"state":"error","error":{"code":"camera_unavailable","message":"Could not open the camera. Is another program using it?","at":1797812084499}`. Error codes: `camera_unavailable`, `camera_lost`, `camera_busy`, `engine_failed`. Call start again to retry.
 
 ```
@@ -213,15 +217,24 @@ Error codes on the socket: `camera_unavailable`, `camera_lost`, `camera_busy`, `
 - A new page gets the current `engine_status`, not old events. Re-read `GET /modes` to learn the active mode.
 - Close codes: 4401 not signed in or session ended, 1008 policy (bad origin, too many bad messages), 1009 message too big, 1013 busy or too slow (at most 8 connections), 1001 agent shutting down.
 
-## Preview: `GET /api/v1/preview?key=<preview_key>`
+## Preview: `POST /api/v1/preview/ticket`, then `GET /api/v1/preview?ticket=<ticket>`
 
-`Content-Type: multipart/x-mixed-replace; boundary=gestureosframe`, one JPEG per part. Use it as `<img src=...>`. It answers `409 engine_not_running` unless tracking runs, ends by itself when tracking stops, and at most 4 can be open. Quality, width and frame rate come from `PATCH /settings`.
+`POST /preview/ticket` (with the Bearer token) answers `{"ticket":"...","expires_in":30}`. The ticket is random, **works once**, lasts 30 seconds, belongs to that session, and dies with it (at most 8 unused tickets per session). Ask for a new one every time the picture is (re)started.
+
+`GET /preview?ticket=...` answers `Content-Type: multipart/x-mixed-replace; boundary=gestureosframe`, one JPEG per part. Use it as `<img crossorigin="anonymous" referrerpolicy="no-referrer" src=...>`.
+
+- It needs the `Origin` header of an allowed page. A browser sends that for a `crossorigin` image; a plain `<img>` on another website does not, so it gets `403 origin_required`. Another origin gets `403 origin_not_allowed`.
+- A copied URL is useless: the ticket was used up when the picture opened (`401 unauthorized` the second time), and it expires after 30 seconds if never used. The session token is not accepted here.
+- It stays tied to the session that asked for it. When that session is revoked (`DELETE /session`) or dropped, the stream ends at once, even though tracking keeps running. Other sessions' pictures are not touched.
+- `409 engine_not_running` unless tracking runs (the ticket is still used up), `429 too_many_previews` above 4 open streams. It ends by itself when tracking stops. Responses carry `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
+
+Quality, width and frame rate come from `PATCH /settings`.
 
 Tradeoffs behind this choice:
 
 | Option | Good | Bad |
 |---|---|---|
-| **Motion JPEG over HTTP (used)** | The browser decodes it, no JavaScript, separate from tracking, dropped frames cost nothing | Larger than video (about 0.5 MB/s at 1280 px, fine on localhost); needs the key in the URL |
+| **Motion JPEG over HTTP (used)** | The browser decodes it, no JavaScript, separate from tracking, dropped frames cost nothing | Larger than video (about 0.5 MB/s at 1280 px, fine on localhost); needs a ticket in the URL |
 | JPEG inside the WebSocket (the old way) | One connection | 33% bigger (base64), blocks events behind pictures, the page must decode it |
 | WebRTC or H.264 | Smallest | Needs signaling and a codec library: far too much for a local app |
 | Polling one picture at a time | Simplest | Uneven, slow, many requests |
@@ -233,5 +246,9 @@ If the preview is too heavy, lower `preview_width` or `preview_fps`.
 1. `GET /health`. If it fails, show "agent not running".
 2. Ask for the pairing code, `POST /session` (and store the token for the tab).
 3. `POST /engine/start`, open the WebSocket and sign in. Wait for `engine_status` `running`.
-4. Show `<img src=".../preview?key=...">`, draw the strokes on a canvas on top using `hand_landmarks` and `drawing_event`.
-5. On leaving, `POST /engine/stop` (or just close the page: tracking stops after 10 seconds).
+4. `POST /preview/ticket`, show `<img crossorigin="anonymous" src=".../preview?ticket=...">` (ask for a new ticket whenever it reloads), draw the strokes on a canvas on top using `hand_landmarks` and `drawing_event`.
+5. On leaving, `POST /engine/stop` (or just close the page: tracking stops after 10 seconds). For Disconnect, also `DELETE /session`.
+
+## Developer docs
+
+The OpenAPI description (`/api/v1/openapi.json`) and an interactive page (`/api/v1/docs`) are **off by default**, because they need no sign-in. Start the agent with `python server.py --dev-docs` to turn them on while developing. The banner says so when they are on.

@@ -97,11 +97,12 @@ def test_a_wrong_token_is_refused_and_closed(client):
         expect_close(ws, 4401)
 
 
-def test_the_preview_key_does_not_sign_in(client):
-    session, _ = pair(client)
+def test_a_preview_ticket_does_not_sign_in(client):
+    _, headers = pair(client)
+    ticket = client.post("/api/v1/preview/ticket", headers=headers).json()["ticket"]
     with open_ws(client) as ws:
         ws.receive_json()
-        ws.send_json({"type": "auth", "data": {"token": session["preview_key"]}})
+        ws.send_json({"type": "auth", "data": {"token": ticket}})
         assert ws.receive_json()["data"]["code"] == "invalid_token"
 
 

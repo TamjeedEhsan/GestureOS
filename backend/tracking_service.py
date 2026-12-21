@@ -27,6 +27,7 @@ WIDTH, HEIGHT = 1280, 720
 DEVICE_WAIT_SECONDS = 5      # how long a new session waits for the old one to give the camera back
 STOP_WAIT_SECONDS = 3
 DEFAULT_MODE = "draw"
+MAX_HANDS = 1                # how many hands the engine tracks (hand_tracking.HandTracker uses one)
 
 
 class ServiceError(Exception):
@@ -117,6 +118,7 @@ class TrackingService:
                 "state": self._state,
                 "mode": self._mode,
                 "armed": self._armed,
+                "max_hands": MAX_HANDS,
                 "camera_index": self._settings.camera_index,
                 "frame": ({"width": self._frame_size[0], "height": self._frame_size[1]}
                           if self._frame_size else None),

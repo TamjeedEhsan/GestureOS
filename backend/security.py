@@ -8,8 +8,14 @@ How it works:
   3. A session may also be granted "system" control (mouse, volume, zoom, media), but only
      if the agent was started with --allow-system-control and the page asks for it.
 
+The camera picture cannot use the session token (an <img> tag cannot send headers), so the page asks
+for a preview ticket: a random value that works once, for a short time, for one session. See
+SessionStore.issue_preview_ticket. A ticket that is copied from a URL is useless after the picture has
+opened, and it dies with its session.
+
 Nothing is stored on disk. Restart the agent and every session is gone.
 """
+import hashlib
 import hmac
 import secrets
 import threading
@@ -19,6 +25,9 @@ from dataclasses import dataclass
 # No 0/O, 1/I/L, so a code is easy to read from a terminal.
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 CODE_LENGTH = 8
+
+PREVIEW_TICKET_SECONDS = 30.0   # how long a ticket can wait before it is used
+MAX_TICKETS_PER_SESSION = 8     # unused tickets kept per session; the oldest are dropped
 
 
 class PairingError(Exception):
@@ -45,7 +54,6 @@ class SystemControlNotAllowed(PairingError):
 class Session:
     id: str
     token: str
-    preview_key: str      # only opens the camera preview, so it can sit in an <img src> URL
     scopes: frozenset
 
     @property
@@ -59,7 +67,8 @@ def normalize_code(text):
 
 class SessionStore:
     def __init__(self, allow_system_control=False, max_sessions=8, max_failures=5,
-                 lockout_seconds=60.0, clock=time.monotonic, code=None):
+                 lockout_seconds=60.0, clock=time.monotonic, code=None,
+                 ticket_seconds=PREVIEW_TICKET_SECONDS):
         self.allow_system_control = allow_system_control
         self.max_sessions = max_sessions
         self.max_failures = max_failures
@@ -68,6 +77,8 @@ class SessionStore:
         self._code = normalize_code(code) if code else "".join(
             secrets.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
         self._sessions = []                 # oldest first
+        self.ticket_seconds = ticket_seconds
+        self._tickets = {}                  # sha256(ticket) -> (session id, expires at)
         self._failures = 0
         self._locked_until = 0.0
         self._lock = threading.Lock()
@@ -95,11 +106,11 @@ class SessionStore:
                 raise InvalidPairingCode("wrong pairing code")
             self._failures = 0
             scopes = frozenset({"basic", "system"} if system_control else {"basic"})
-            session = Session(secrets.token_hex(4), secrets.token_urlsafe(32),
-                              secrets.token_urlsafe(16), scopes)
+            session = Session(secrets.token_hex(4), secrets.token_urlsafe(32), scopes)
             self._sessions.append(session)
             if len(self._sessions) > self.max_sessions:
                 evicted = self._sessions.pop(0)
+                self._forget_tickets(evicted)
         if evicted is not None:
             self._revoked(evicted)
         return session
@@ -107,9 +118,6 @@ class SessionStore:
     def authenticate(self, token):
         """The session that owns this token, or None."""
         return self._find(token, lambda s: s.token)
-
-    def authenticate_preview(self, key):
-        return self._find(key, lambda s: s.preview_key)
 
     def _find(self, secret, field):
         if not secret or not isinstance(secret, str):
@@ -121,11 +129,55 @@ class SessionStore:
                     found = session
         return found
 
+    # --- preview tickets ---------------------------------------------------------------------
+    @staticmethod
+    def _ticket_key(ticket):
+        return hashlib.sha256(ticket.encode()).hexdigest()
+
+    def issue_preview_ticket(self, session):
+        """A new one-use ticket for this session's camera picture. Returns (ticket, seconds it lasts).
+        Only the hash is kept, and only until it is used, expires, or the session ends."""
+        ticket = secrets.token_urlsafe(16)
+        with self._lock:
+            if session not in self._sessions:
+                raise PairingError("the session has ended")
+            now = self._clock()
+            self._drop_expired_tickets(now)
+            mine = [k for k, (sid, _) in self._tickets.items() if sid == session.id]
+            for key in mine[:max(0, len(mine) - MAX_TICKETS_PER_SESSION + 1)]:
+                del self._tickets[key]      # dicts keep their order, so these are the oldest
+            self._tickets[self._ticket_key(ticket)] = (session.id, now + self.ticket_seconds)
+        return ticket, self.ticket_seconds
+
+    def redeem_preview_ticket(self, ticket):
+        """Trade a ticket for its session. A ticket works once: this removes it either way."""
+        if not ticket or not isinstance(ticket, str) or len(ticket) > 128:
+            return None
+        with self._lock:
+            now = self._clock()
+            entry = self._tickets.pop(self._ticket_key(ticket), None)
+            if entry is None or now >= entry[1]:
+                return None
+            for session in self._sessions:
+                if session.id == entry[0]:
+                    return session
+        return None
+
+    def _drop_expired_tickets(self, now):
+        for key in [k for k, (_, expires) in self._tickets.items() if now >= expires]:
+            del self._tickets[key]
+
+    def is_active(self, session_id):
+        """Is the session with this id still valid (not revoked, not evicted)?"""
+        with self._lock:
+            return any(s.id == session_id for s in self._sessions)
+
     def revoke(self, session):
         with self._lock:
             if session not in self._sessions:
                 return False
             self._sessions.remove(session)
+            self._forget_tickets(session)
         self._revoked(session)
         return True
 
@@ -136,6 +188,10 @@ class SessionStore:
     @property
     def count(self):
         return len(self._sessions)
+
+    def _forget_tickets(self, session):
+        for key in [k for k, (sid, _) in self._tickets.items() if sid == session.id]:
+            del self._tickets[key]
 
     def _revoked(self, session):
         if self.on_revoke is not None:

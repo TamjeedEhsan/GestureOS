@@ -77,6 +77,13 @@ class AsyncSubscription:
             self._latest = latest
         self._wake.set()
 
+    def send(self, events):
+        """Put events into this listener's queue, from any thread (for example "end", to stop a stream)."""
+        try:
+            self._loop.call_soon_threadsafe(self._push, list(events), None)
+        except RuntimeError:        # the loop has already closed
+            pass
+
     async def get(self):
         """Wait until something arrives. Returns (events, latest); latest may be None."""
         while not (self._events or self._latest is not None or self.overflowed):

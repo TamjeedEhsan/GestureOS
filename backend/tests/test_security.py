@@ -1,7 +1,7 @@
 import pytest
 
-from security import (InvalidPairingCode, PairingLocked, SessionStore, SystemControlNotAllowed,
-                      normalize_code)
+from security import (MAX_TICKETS_PER_SESSION, InvalidPairingCode, PairingError, PairingLocked, SessionStore,
+                      SystemControlNotAllowed, normalize_code)
 
 
 class Clock:
@@ -34,13 +34,11 @@ def test_the_right_code_gives_a_session_in_any_spelling():
     assert normalize_code("ab-cd") == "ABCD"
 
 
-def test_sessions_have_different_secrets_and_the_preview_key_is_not_the_token():
+def test_sessions_have_different_secrets():
     s = store()
     one, two = s.pair("ABCD2345"), s.pair("ABCD2345")
-    assert one.token != two.token and one.token != one.preview_key
-    assert s.authenticate(one.preview_key) is None          # the preview key cannot be used as a token
-    assert s.authenticate_preview(one.preview_key) == one
-    assert s.authenticate_preview(one.token) is None
+    assert one.token != two.token and one.id != two.id
+    assert not hasattr(one, "preview_key")                  # there is no long-lived picture key any more
 
 
 @pytest.mark.parametrize("secret", [None, "", "nope", 5, "ABCD2345"])
@@ -106,3 +104,78 @@ def test_the_oldest_session_is_dropped_when_there_are_too_many():
     first, second, third = (s.pair("ABCD2345") for _ in range(3))
     assert ended == [first] and s.authenticate(first.token) is None
     assert s.authenticate(second.token) and s.authenticate(third.token) and s.count == 2
+
+
+# --- preview tickets -----------------------------------------------------------------------------------
+def test_a_ticket_works_once_and_only_for_its_session():
+    s = store()
+    one, two = s.pair("ABCD2345"), s.pair("ABCD2345")
+    ticket, seconds = s.issue_preview_ticket(one)
+    assert seconds == s.ticket_seconds and len(ticket) >= 20
+    assert s.redeem_preview_ticket(ticket) == one           # it belongs to the session that asked
+    assert s.redeem_preview_ticket(ticket) is None          # and it is used up
+    other, _ = s.issue_preview_ticket(two)
+    assert s.redeem_preview_ticket(other) == two
+
+
+def test_a_ticket_is_not_a_token_and_a_token_is_not_a_ticket():
+    s = store()
+    session = s.pair("ABCD2345")
+    ticket, _ = s.issue_preview_ticket(session)
+    assert s.authenticate(ticket) is None
+    assert s.redeem_preview_ticket(session.token) is None
+    assert s.redeem_preview_ticket(ticket) == session       # the failed tries did not burn it
+
+
+@pytest.mark.parametrize("secret", [None, "", "nope", 5, "x" * 500])
+def test_unknown_tickets_are_refused(secret):
+    s = store()
+    s.issue_preview_ticket(s.pair("ABCD2345"))
+    assert s.redeem_preview_ticket(secret) is None
+
+
+def test_a_ticket_expires():
+    now = [100.0]
+    s = SessionStore(code="ABCD2345", clock=lambda: now[0], ticket_seconds=30)
+    session = s.pair("ABCD2345")
+    ticket, _ = s.issue_preview_ticket(session)
+    now[0] += 29.9
+    assert s.redeem_preview_ticket(ticket) == session
+    ticket, _ = s.issue_preview_ticket(session)
+    now[0] += 30.0
+    assert s.redeem_preview_ticket(ticket) is None
+
+
+def test_revoking_or_evicting_a_session_kills_its_tickets():
+    s = store(max_sessions=2)
+    first, second = s.pair("ABCD2345"), s.pair("ABCD2345")
+    t_first, _ = s.issue_preview_ticket(first)
+    t_second, _ = s.issue_preview_ticket(second)
+    s.pair("ABCD2345")                                      # a third session evicts the first
+    assert len(s._tickets) == 1                             # the evicted session's tickets were dropped at once
+    assert s.redeem_preview_ticket(t_first) is None
+    s.revoke(second)
+    assert s._tickets == {}                                 # and so were the revoked one's, unused
+    assert s.redeem_preview_ticket(t_second) is None
+    with pytest.raises(PairingError):
+        s.issue_preview_ticket(second)                      # an ended session gets no new ticket
+    assert not s.is_active(first.id) and not s.is_active(second.id)
+
+
+def test_only_a_few_unused_tickets_are_kept_per_session():
+    s = store()
+    session = s.pair("ABCD2345")
+    tickets = [s.issue_preview_ticket(session)[0] for _ in range(MAX_TICKETS_PER_SESSION + 3)]
+    assert [s.redeem_preview_ticket(t) for t in tickets[:3]] == [None, None, None]     # the oldest were dropped
+    assert all(s.redeem_preview_ticket(t) == session for t in tickets[3:])
+
+
+def test_expired_tickets_are_cleaned_up_and_only_hashes_are_kept():
+    now = [0.0]
+    s = SessionStore(code="ABCD2345", clock=lambda: now[0], ticket_seconds=5)
+    session = s.pair("ABCD2345")
+    ticket, _ = s.issue_preview_ticket(session)
+    assert ticket not in s._tickets and ticket not in repr(s._tickets)
+    now[0] += 6
+    s.issue_preview_ticket(session)
+    assert len(s._tickets) == 1
