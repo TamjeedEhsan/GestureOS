@@ -85,18 +85,6 @@ means and sends the page small messages: where the fingertip is, when the pen go
 modes and settings. It contains no gesture logic. The page cannot run commands: it can only pick one mode from a fixed
 list and change numbers inside fixed limits.
 
-### Safety model
-
-| Threat | Protection |
-|---|---|
-| Other computers reach the agent | It listens on `127.0.0.1` only. |
-| A website you visit talks to the agent | Every request and WebSocket checks the `Origin` (only `localhost:5173` and `127.0.0.1:5173`) and the `Host` header (stops DNS rebinding). |
-| Another local program or page uses the agent | A **pairing code** printed in the agent's terminal gives a session token. Wrong codes are rate limited. Sessions end when you press Disconnect or restart the agent. |
-| Someone copies the camera picture URL | The picture needs a **one-use ticket** (30 s) and the page's `Origin`. A copied address does not work. |
-| The page tells the computer to do something unsafe | Computer control needs the agent flag **and** your tick box when pairing. The agent accepts a fixed list of mode names and pressing only four keys (play/pause, next, previous, mute). It never runs a command and never types into other programs. |
-| A gesture fires by accident | Each mode ignores the hand for 1.5 s when it starts, needs a fresh gesture, and limits how fast volume changes. |
-| Something goes wrong | The 2 s fist, `Esc`, the Stop button and `Ctrl+C` all stop the controls. A held mouse button is always released. |
-
 ## Project structure
 
 ```
@@ -198,41 +186,6 @@ That is about **20 frames per second** on this laptop. What was learned:
   measured frame rate (19.7, then 19.8 frames per second), so the simpler code was kept.
 
 Run the benchmark on your own computer: the numbers depend on the CPU, the camera and the light.
-
-## Known limitations
-
-* **One hand.** The Studio shows a two-hand option, disabled and marked as coming soon.
-* **Volume and zoom are Windows only.** Zoom presses the Windows Magnifier shortcuts, because Windows has no "set zoom to X" call.
-  On other systems those two modes are listed as unavailable with the reason.
-* **The keyboard types into GestureOS only**, never into other programs. This is on purpose.
-* **Mode settings are kept in memory** and reset when the agent restarts.
-* **Sessions do not expire by time.** They end on Disconnect or when the agent restarts. At most 8 sessions exist at once, and the oldest is dropped when a ninth pairs.
-* **The first webcam only** (index 0). The agent has a `camera_index` setting, but the page has no control for it.
-* **Tracking speed and quality depend on light, the camera and the CPU.** About 20 frames per second on the author's laptop (see Performance). The distance thresholds (pinch size, finger up) are fixed.
-* **Fonts load from Google Fonts**, so the page uses a fallback font offline.
-* **Automated tests use a fake camera, a fake hand and a fake computer.** They cover the agent, the page and the safety
-  rules, but not a real MediaPipe run. The real webcam, hand tracking and desktop actions were tried by hand on one
-  Windows computer. `check_system_control.py` and `benchmark.py` are for checking your own machine.
-
-## Troubleshooting
-
-| Problem | What to do |
-|---|---|
-| `Activate.ps1 cannot be loaded` | Run `Set-ExecutionPolicy -Scope Process Bypass`, then activate again. |
-| MediaPipe will not install | Use Python 3.11 (`py -3.11`). MediaPipe 0.10.21 has no build for Python 3.13. |
-| The page says **Can't reach the agent** | Start `python server.py` in `backend/`. The page keeps looking by itself. Open the page at `http://localhost:5173`, not at your network address. |
-| `address already in use` (port 8000) | An old agent is still running. Press `Ctrl+C` in its terminal, or find it with `Get-NetTCPConnection -LocalPort 8000`. |
-| Vite says port 5173 is in use | Close the other dev server. Do not switch ports: the agent only accepts 5173. |
-| **That code is not right** | Use the code printed by the agent that is running now. The code changes at every start. After five wrong tries the agent refuses codes for a minute. |
-| The page asks for the code again | The agent was restarted or you pressed Disconnect. Pair again. |
-| **Could not open the camera** | Another program is using it (Teams, Zoom, the desktop app `main.py`). Close it and press Try again. |
-| **Camera stopped sending frames** | The camera was unplugged or taken by another program. Reconnect it and press Start tracking. |
-| Mouse, volume, zoom or media says **Needs permission** | Start the agent with `--allow-system-control`, press Disconnect, and tick "Allow GestureOS to control this computer" when pairing. |
-| Volume or zoom says **Not available** | They need Windows, and `pycaw` for volume. The card shows the reason. |
-| A mode shows **Problem: ...** | The agent is running but the computer action failed (for example a missing package). The message is the agent's own. Press Stop to return to Draw. |
-| The hand is ignored for a moment after a mode starts | That is the 1.5 s settle delay. It prevents accidental clicks. |
-| The cursor does not follow the finger well | Open Settings on the Mouse card: raise Smoothing for a steadier cursor, change Sensitivity for the reach. |
-| Nothing works and you want to stop it all | Hold a fist for 2 seconds, press `Esc`, or press `Ctrl+C` in the agent's terminal. |
 
 ## More documentation
 
