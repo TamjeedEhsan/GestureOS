@@ -30,6 +30,17 @@ Rules: 5 wrong codes lock pairing for 60 seconds (`429` with `Retry-After`). At 
 
 **System control.** The modes mouse, volume, zoom and media act on the real computer. They need all three of: the agent started with `--allow-system-control`, a session paired with `"system_control": true`, and an explicit activate request. When the last system session ends, or tracking stops, the agent goes back to draw mode and gives the screen back at normal zoom.
 
+**System control safety.** Three rules keep the system modes from acting by accident:
+
+1. **Settle delay.** For 1.5 seconds after a system mode starts (or the controls are armed again) the hand is ignored. `state.settling` counts down the seconds left; it is 0 afterwards.
+2. **Fresh gesture.** After the delay, a control acts only on a new gesture, never on one the hand was already making:
+   - *mouse*: the hand must be seen not pinching before a pinch clicks.
+   - *media*: a hand shape that is not a command must be seen before a held shape counts.
+   - *volume* and *zoom*: the hand must "pick up" the value, that is come near the current volume or zoom (5 points of volume, half a zoom step) or sweep across it. `state.engaged` says whether it has. Losing the hand, raising the pinky (lock) and entering the mode again all start over. Entering volume mode never changes the volume by itself.
+3. **Emergency stop.** A fist (all five fingers down) held for 2 seconds in any system mode switches the controls off at once and returns to draw mode. It also works during the settle delay. A fist that opens for less than 0.3 seconds keeps counting. `state.emergency_progress` goes from 0 to 1 while the fist is held, and the controls see no hand at all while it is counting, so closing the hand cannot click or move the volume. The agent sends `mode_changed` with `"reason": "emergency_stop"`. In draw mode a fist is still the undo gesture and never stops anything. The stop button in the page and Ctrl+C in the agent's terminal still work as backups.
+
+**Volume speed.** The volume changes at most 35 points per second, up and down, and can reach 0% and 100%.
+
 **Camera safety.** Tracking stops by itself 10 seconds after the last WebSocket closes (or if none ever connects), so the camera light never stays on by accident. Stopping the agent also releases the camera.
 
 ## Errors
@@ -180,7 +191,7 @@ Messages from the page: `{"type": "...", "id": optional, "data": {...}}`. Only `
 | `connection_established` | Socket opened | `connection_id`, `protocol_version`, `auth_timeout_seconds` |
 | `connection_status` | After sign-in; and `state: "shutting_down"` when the agent stops | `state`, `connection_id`, `scopes` |
 | `engine_status` | On sign-in and whenever the state changes (starting, running, stopped, error) | same as `GET /engine` |
-| `mode_changed` | A mode was activated or deactivated | `mode`, `previous`, `armed` |
+| `mode_changed` | A mode was activated or deactivated | `mode`, `previous`, `armed`, and `reason` (only `"emergency_stop"` for now) |
 | `hand_detected` | A hand appeared | `hand_id` |
 | `hand_lost` | The hand disappeared (also when tracking stops) | `hand_id` |
 | `hand_landmarks` | Every frame while a hand is visible | see below |
@@ -196,7 +207,7 @@ Messages from the page: `{"type": "...", "id": optional, "data": {...}}`. Only `
 ```
 - `landmarks`: 21 MediaPipe points as `[x, y]`, shares of the picture from 0 to 1 (already mirrored like the preview). The index fingertip is point 8.
 - `fingers`: `[thumb, index, middle, ring, pinky]`, 1 = up.
-- `state`: what the active mode reports (draw: `pose` and `pen`; volume: `level`, `locked`; media: `gesture`, `progress`, `message`; and so on).
+- `state`: what the active mode reports (draw: `pose` and `pen`; volume: `level`, `locked`, `engaged`, `target`; zoom: `level`, `steps`, `locked`, `engaged`; media: `gesture`, `progress`, `message`; and so on). In the system modes (mouse, volume, zoom, media) it also has `settling` (seconds left of the 1.5 second delay) and `emergency_progress` (0 to 1, the 2 second fist), see "System control safety".
 - `hand_id` is the position in the list. One hand is tracked for now; the format already allows two.
 
 ```json
@@ -204,6 +215,7 @@ Messages from the page: `{"type": "...", "id": optional, "data": {...}}`. Only `
 {"type":"drawing_event","timestamp":...,"data":{"event":"undo"}}
 {"type":"gesture_recognized","timestamp":...,"data":{"hand_id":0,"gesture":"fist","previous":"pen"}}
 {"type":"mode_changed","timestamp":...,"data":{"mode":"keyboard","previous":"draw","armed":false}}
+{"type":"mode_changed","timestamp":...,"data":{"mode":"draw","previous":"volume","armed":false,"reason":"emergency_stop"}}
 {"type":"error","timestamp":...,"data":{"code":"camera_unavailable","message":"Could not open the camera. Is another program using it?","recoverable":true}}
 {"type":"pong","timestamp":...,"data":{"id":"p1","server_time":1797812123590}}
 ```

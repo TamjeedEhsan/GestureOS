@@ -375,6 +375,44 @@ def test_stopping_always_returns_to_draw_and_gives_the_screen_back(service, worl
     assert service.status()["mode"] == "draw"
 
 
+def test_a_fist_held_in_a_system_mode_is_an_emergency_stop_that_tells_every_page(service, world, system, monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(tracking_service.time, "monotonic", lambda: clock[0])
+    listener = Listener(service)
+    running(service)
+    service.activate_mode("zoom", allow_system=True)
+    world["fingers"] = [0, 0, 0, 0, 0]
+    assert wait_for(lambda: listener.of("hand_detected"))
+    time.sleep(0.15)                                                 # pictures with the fist at time 100
+    clock[0] += 1.0
+    time.sleep(0.15)
+    assert service.status()["mode"] == "zoom"                        # one second of fist is not enough
+    clock[0] += 1.2
+    assert wait_for(lambda: service.status()["mode"] == "draw")
+    assert service.status()["armed"] is False and service.status()["state"] == "running"   # tracking goes on
+    changed = [m["data"] for m in listener.of("mode_changed") if m["data"]["mode"] == "draw"]
+    assert changed == [{"mode": "draw", "previous": "zoom", "armed": False, "reason": "emergency_stop"}]
+    assert system.named("reset_zoom")
+    assert not [m for m in listener.of("drawing_event") if m["data"]["event"] == "emergency_stop"]
+    clock[0] += 0.1
+    time.sleep(0.1)
+    assert len(listener.of("mode_changed")) == 2                     # activate + emergency stop, no repeats
+    assert service.activate_mode("zoom", allow_system=True) is True  # and a system mode can start again
+
+
+def test_a_fist_in_draw_mode_is_never_an_emergency_stop(service, world, monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(tracking_service.time, "monotonic", lambda: clock[0])
+    world["fingers"] = [0, 0, 0, 0, 0]
+    listener = Listener(service)
+    running(service)
+    assert wait_for(lambda: listener.of("hand_detected"))
+    for _ in range(6):
+        clock[0] += 1.0
+        time.sleep(0.05)
+    assert service.status()["mode"] == "draw" and not listener.of("mode_changed")
+
+
 def test_revoking_system_control_returns_to_draw(service, world, system):
     running(service)
     service.activate_mode("volume", allow_system=True)

@@ -21,6 +21,8 @@ class MediaController:
         self.last_trigger = float("-inf")
         self.message = ""
         self.msg_time = float("-inf")
+        self.seen_other_shape = False   # a hand that already holds a command shape when the mode starts
+                                        # does nothing until it has shown a different shape
 
     def activate(self):
         self.reset()
@@ -31,6 +33,10 @@ class MediaController:
     def update(self, hand, now):
         fingers = hand.fingers if hand is not None else [0, 0, 0, 0, 0]
         gesture = self.GESTURES.get(tuple(fingers[1:]))
+        if gesture is None and hand is not None:
+            self.seen_other_shape = True
+        if not self.seen_other_shape:
+            gesture = None
 
         if gesture is None or now - self.last_trigger < self.cooldown:
             self.current, self.progress = None, 0

@@ -15,7 +15,17 @@ result is:
     hands   a list of hands, each 21 [x, y] points between 0 and 1  (one hand for now)
     fingers a list with [thumb, index, middle, ring, pinky] (1 = up) for each hand
     state   what the active mode reports (pose and pen in draw mode, volume level, ...)
-    events  commands that just happened, such as "undo" or "redo"
+    events  commands that just happened, such as "undo" or "redo", or "emergency_stop"
+
+Two safety rules apply to the modes that act on the computer (SYSTEM_MODES):
+  * Settle delay. For SETTLE_SECONDS after such a mode starts, the hand is ignored (state["settling"]
+    counts down). Every control then also asks for a fresh gesture before it acts: the mouse needs an
+    open hand before it clicks, media needs a different shape first, and volume and zoom need the
+    hand to pick the value up.
+  * Emergency stop. A fist held for EMERGENCY_SECONDS switches the controls off and goes back to draw
+    mode (events gets "emergency_stop"). While a fist is shown the controls see no hand at all, so a
+    closing hand cannot click or move the volume. state["emergency_progress"] runs from 0 to 1.
+    Draw mode is not affected: there a fist is the undo gesture.
 
 Every control has the same three methods: activate(), deactivate() and update(hand, now).
 """
@@ -46,6 +56,10 @@ MODE_INFO = {
 # while the engine is "armed", so nothing happens to the computer by accident.
 SYSTEM_MODES = ("mouse", "volume", "zoom", "media")
 
+SETTLE_SECONDS = 1.5        # after a system mode starts, hand actions are ignored for this long
+EMERGENCY_SECONDS = 2.0     # a fist held this long in a system mode switches everything off
+EMERGENCY_GRACE = 0.3       # the fist may flicker open for this long without starting over
+
 
 class Engine:
     def __init__(self, width, height, system=None, tracker=None, mode="draw"):
@@ -68,9 +82,16 @@ class Engine:
         self.armed = False
         self.hand = None            # the newest tracked Hand (pixel coordinates), or None
         self._closed = False
+        self._restart_safety()
         self.set_mode(mode)
 
     # --- modes -------------------------------------------------------------------------
+    def _restart_safety(self):
+        """Forget the settle timer and any fist in progress (a mode started or stopped)."""
+        self._settle_until = None       # set on the first picture after the mode starts
+        self._fist_since = None
+        self._fist_seen = None
+
     def _live(self, mode):
         """Is this mode allowed to run right now?"""
         return mode not in SYSTEM_MODES or self.armed
@@ -82,6 +103,7 @@ class Engine:
             raise ValueError(f"mode {mode!r} needs system control, which this engine does not have")
         if mode == self.mode:
             return
+        self._restart_safety()
         if self.mode is not None and self._live(self.mode):
             self.controls[self.mode].deactivate()
         self.mode = mode
@@ -94,6 +116,7 @@ class Engine:
         if armed == self.armed:
             return
         in_system_mode = self.mode in SYSTEM_MODES
+        self._restart_safety()
         if armed:
             self.armed = True
             if in_system_mode:
@@ -123,14 +146,55 @@ class Engine:
             "events": [],
         }
         if self._live(self.mode):
+            hand, safety = self.hand, {}
+            if self.mode in SYSTEM_MODES:
+                hand, safety = self._safety(self.hand, now)
+            if safety.get("stop"):
+                self._emergency_stop(result)
+                return result
             try:
-                state = self.controls[self.mode].update(self.hand, now)
+                state = self.controls[self.mode].update(hand, now)
             except Exception as exc:        # a failing mouse or volume call must not stop tracking
                 logger.exception("mode %s failed", self.mode)
                 state = {"error": str(exc)}
             result["events"] = state.pop("events", [])
+            state.update(safety.get("state", {}))
             result["state"] = state
         return result
+
+    # --- safety in the modes that act on the computer ----------------------------------------
+    def _safety(self, hand, now):
+        """Returns (the hand the control may see, {"state": ..., "stop": bool}).
+
+        The control sees no hand while the mode is settling or while a fist is held."""
+        if self._settle_until is None:
+            self._settle_until = now + SETTLE_SECONDS
+        settling = max(0.0, self._settle_until - now)
+
+        fist = hand is not None and not any(hand.fingers)
+        if fist:
+            if self._fist_since is None:
+                self._fist_since = now
+            self._fist_seen = now
+        elif self._fist_since is not None and now - self._fist_seen > EMERGENCY_GRACE:
+            self._fist_since = self._fist_seen = None       # the fist was let go: start over
+        holding = self._fist_since is not None
+        progress = min(1.0, (now - self._fist_since) / EMERGENCY_SECONDS) if holding else 0.0
+
+        state = {"settling": round(settling, 3), "emergency_progress": round(progress, 3)}
+        stop = holding and progress >= 1.0
+        # A fist has thumb and index close together: never let a control read it as a pinch.
+        visible = None if (settling > 0 or holding) else hand
+        return visible, {"state": state, "stop": stop}
+
+    def _emergency_stop(self, result):
+        """Switch the controls off and go back to draw mode."""
+        logger.warning("emergency stop: a fist was held in %s mode", self.mode)
+        self.set_armed(False)
+        self.set_mode("draw")
+        result["mode"], result["armed"] = self.mode, self.armed
+        result["state"] = {}
+        result["events"] = ["emergency_stop"]
 
     def close(self):
         """Stop everything and give the screen back. Safe to call more than once."""

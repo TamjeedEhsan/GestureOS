@@ -314,6 +314,15 @@ class TrackingService:
     def _publish_status(self):
         self._publish("engine_status", self.status())
 
+    def _emergency_stopped(self):
+        """The engine saw the emergency fist and has already gone back to draw mode with the controls off.
+        Bring the service's own record in line and tell every page, with the reason."""
+        with self._lock:
+            previous = self._mode
+            self._mode, self._armed = DEFAULT_MODE, False
+            self._publish("mode_changed", {"mode": DEFAULT_MODE, "previous": previous, "armed": False,
+                                           "reason": "emergency_stop"})
+
     # --- the camera thread ----------------------------------------------------------------------------
     def _run(self, stop, camera_index):
         translator = FrameTranslator()
@@ -342,6 +351,9 @@ class TrackingService:
                 with self._engine_lock:
                     result = engine.process(frame, time.monotonic())
 
+                if "emergency_stop" in result["events"]:
+                    result["events"] = [e for e in result["events"] if e != "emergency_stop"]
+                    self._emergency_stopped()
                 events, hands = translator.translate(result, (width, height))
                 self.events.publish([encode(m) for m in events], encode(hands) if hands else None)
                 self._hand_present = bool(result["hands"])
