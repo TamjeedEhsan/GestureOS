@@ -176,6 +176,29 @@ OpenAPI page at `/api/v1/docs`, for development only). The page expects port 800
 
 Developed and tested with Python 3.11, FastAPI 0.168, Starlette 1.11, uvicorn 0.58, pydantic 2.14, pyautogui 0.9.54.
 
+## Performance
+
+Measured with `python benchmark.py` on the author's Windows laptop (1280x720 webcam, MediaPipe hands at model complexity 0,
+10 seconds, steps run one after another):
+
+| Step | Average | Slowest 1% |
+|---|---|---|
+| Camera read (waiting for the next picture) | 20.0 ms | 78.4 ms |
+| Hand tracking and gestures | 26.8 ms | 52.5 ms |
+| JPEG preview | 3.7 ms | 8.2 ms |
+| Whole frame | 50.6 ms | 98.2 ms |
+
+That is about **20 frames per second** on this laptop. What was learned:
+
+* **MediaPipe is the main cost** (17 to 33 ms per frame, depending on how busy the CPU is). Giving it a smaller picture (640 wide)
+  saved only about 2 ms, so the picture size is not the problem.
+* **The webcam alone delivers 25 to 28 pictures per second** (`python benchmark.py camera`), and fewer while the CPU is busy
+  with tracking. Webcams slow down in dim light, so a brighter room helps.
+* **Tried and removed:** reading the camera in a background thread, and asking the webcam for MJPG at 30 fps. Neither changed the
+  measured frame rate (19.7, then 19.8 frames per second), so the simpler code was kept.
+
+Run the benchmark on your own computer: the numbers depend on the CPU, the camera and the light.
+
 ## Known limitations
 
 * **One hand.** The Studio shows a two-hand option, disabled and marked as coming soon.
@@ -185,7 +208,7 @@ Developed and tested with Python 3.11, FastAPI 0.168, Starlette 1.11, uvicorn 0.
 * **Mode settings are kept in memory** and reset when the agent restarts.
 * **Sessions do not expire by time.** They end on Disconnect or when the agent restarts. At most 8 sessions exist at once, and the oldest is dropped when a ninth pairs.
 * **The first webcam only** (index 0). The agent has a `camera_index` setting, but the page has no control for it.
-* **Tracking quality depends on light and the camera.** The distance thresholds (pinch size, finger up) are fixed.
+* **Tracking speed and quality depend on light, the camera and the CPU.** About 20 frames per second on the author's laptop (see Performance). The distance thresholds (pinch size, finger up) are fixed.
 * **Fonts load from Google Fonts**, so the page uses a fallback font offline.
 * **Automated tests use a fake camera, a fake hand and a fake computer.** They cover the agent, the page and the safety
   rules, but not a real MediaPipe run. The real webcam, hand tracking and desktop actions were tried by hand on one
