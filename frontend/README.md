@@ -1,16 +1,19 @@
-# React + Vite
+# GestureOS frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+The React 19 + Vite page for GestureOS. The full setup, architecture and troubleshooting are in the
+[main README](../README.md).
 
-Currently, two official plugins are available:
+```powershell
+npm install
+npm run dev      # http://localhost:5173 (the agent only accepts this address)
+npm test         # unit tests
+npm run lint
+npm run build
+```
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+Where things are:
 
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+* `src/lib/agentConnection.js` is the client for the Python agent (pairing, WebSocket, modes, preview). It does not use React.
+* `src/hooks/useAgent.js` connects it to React.
+* `src/components/studio/` is the Studio: camera screen, mode panel, keyboard overlay, drawing toolbar and colors.
+* `src/lib/drawing.js` keeps the strokes, undo and redo. `src/lib/persistence.js` saves and opens drawings.

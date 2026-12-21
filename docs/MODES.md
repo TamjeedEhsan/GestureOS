@@ -18,6 +18,7 @@ and a shape that was already being held does nothing until the hand has shown a 
 | Emergency stop | Make a **fist and hold it for 2 seconds**. Controls switch off, the screen zoom resets, a held mouse button is released, and GestureOS returns to Draw. Also: the Stop button, `Esc` on the page, and Ctrl+C in the agent's terminal. |
 | Only one mode | Starting one mode ends the other. Two computer modes can never run together. |
 | No commands | The page can only pick a mode from a fixed list and change numbers inside fixed limits. The agent presses only four keys (play/pause, next, previous, mute) and never runs a command or types text into other programs. |
+| Failures | If the computer refuses an action (a missing package, say), tracking keeps running and the page shows **Problem: ...** over the camera. The agent logs the problem once, not on every frame. |
 | Resources | Leaving a mode, losing the hand, the emergency stop, stopping the camera and closing the agent all release a held mouse button and reset the zoom. |
 
 ## Gestures
@@ -48,6 +49,7 @@ volume (or zoom), and it takes hold from there.
 
 ### Mouse details
 
+* pyautogui's "mouse in a corner aborts" rule is switched off, because a real mouse resting in a corner would make every hand move fail. The cursor itself never goes closer than 5 pixels to an edge.
 * A pinch that is already closed when the mode starts does nothing until you open it.
 * Two clicks closer together than the **time between clicks** setting (0.4 s) count as one.
 * A dragged item is dropped when the hand disappears, the mode ends, or you make the emergency fist.

@@ -96,6 +96,7 @@ class Engine:
         self.armed = False
         self.hand = None            # the newest tracked Hand (pixel coordinates), or None
         self._closed = False
+        self._last_failure = None   # (mode, message) of the failure already logged
         self._restart_safety()
         self.set_mode(mode)
 
@@ -185,8 +186,12 @@ class Engine:
             try:
                 state = self.controls[self.mode].update(hand, now)
             except Exception as exc:        # a failing mouse or volume call must not stop tracking
-                logger.exception("mode %s failed", self.mode)
-                state = {"error": str(exc)}
+                if (self.mode, str(exc)) != self._last_failure:     # once per problem, not 30 times a second
+                    logger.exception("mode %s failed", self.mode)
+                self._last_failure = (self.mode, str(exc))
+                state = {"error": str(exc) or exc.__class__.__name__}
+            else:
+                self._last_failure = None
             result["events"] = state.pop("events", [])
             state.update(safety.get("state", {}))
             result["state"] = state

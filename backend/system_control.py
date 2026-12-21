@@ -34,6 +34,10 @@ class SystemControl:
         if self._pg is None:
             import pyautogui
             pyautogui.PAUSE = 0
+            # pyautogui's own "mouse in a corner aborts" rule is switched off. With it on, a real mouse resting in a
+            # corner makes every move fail and the hand cannot get the cursor out. The fist (2 s), Esc, the Stop button
+            # and Ctrl+C are the ways to stop, and the cursor is kept 5 px away from the corners anyway.
+            pyautogui.FAILSAFE = False
             self._pg = pyautogui
         return self._pg
 

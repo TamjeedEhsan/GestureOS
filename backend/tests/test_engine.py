@@ -152,6 +152,30 @@ def test_a_failing_control_is_reported_and_the_engine_keeps_going(engine, tracke
     assert engine.process(FRAME, 0.1)["hands"]            # still tracking
 
 
+def test_a_repeating_failure_is_logged_once_not_every_frame(engine, tracker, make_hand, caplog):
+    engine.set_armed(True)
+    engine.controls["mouse"] = Spy([], "mouse", fail=True)
+    engine.set_mode("mouse")
+    tracker.hands = [make_hand()]
+    for i in range(50):
+        assert engine.process(FRAME, i * 0.03)["state"]["error"] == "the mouse broke"
+    assert len([r for r in caplog.records if "failed" in r.getMessage()]) == 1
+
+
+def test_a_failure_that_went_away_is_logged_again_if_it_comes_back(engine, tracker, make_hand, caplog):
+    engine.set_armed(True)
+    spy = Spy([], "mouse", fail=True)
+    engine.controls["mouse"] = spy
+    engine.set_mode("mouse")
+    tracker.hands = [make_hand()]
+    engine.process(FRAME, 0)
+    spy.fail = False
+    assert "error" not in engine.process(FRAME, 0.1)["state"]
+    spy.fail = True
+    engine.process(FRAME, 0.2)
+    assert len([r for r in caplog.records if "failed" in r.getMessage()]) == 2
+
+
 def test_real_volume_control_reads_the_system_volume_when_it_starts(engine, tracker, system, make_hand):
     engine.set_armed(True)
     engine.set_mode("volume")
@@ -327,7 +351,7 @@ def test_losing_the_hand_for_longer_than_the_grace_starts_over(engine, tracker, 
 
 
 def test_a_closed_fist_never_clicks_or_moves_the_volume_while_it_is_counting(engine, tracker, system, make_hand):
-    log = system_mode(engine)
+    system_mode(engine)
     tracker.hands = [make_hand(fingers=FIST, pinch=0.1)]             # a fist has thumb and index close together
     for t in (2.0, 2.5, 3.0):                                        # settle is over
         assert engine.process(FRAME, t)["state"]["seen"] is False    # the control sees no hand

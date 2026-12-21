@@ -1,5 +1,4 @@
 """The Windows check script, run against a fake computer with scripted answers."""
-import pytest
 
 import check_system_control as check
 from conftest import FakeSystem

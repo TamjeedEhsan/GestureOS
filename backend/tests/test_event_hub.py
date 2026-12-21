@@ -1,6 +1,5 @@
 import asyncio
 
-import pytest
 
 from event_hub import AsyncSubscription, EventHub
 

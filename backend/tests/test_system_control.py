@@ -35,6 +35,7 @@ def test_mouse_and_keys_go_to_pyautogui(pg):
     system.press_key("playpause")
     assert pg.moves == [(5, 6)] and pg.clicks == [1] and pg.presses == ["playpause"]
     assert pg.PAUSE == 0
+    assert pg.FAILSAFE is False      # a mouse resting in a corner must not break hand control
 
 
 def test_zoom_in_presses_the_magnifier_shortcut_once_per_step(pg):

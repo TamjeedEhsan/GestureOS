@@ -36,6 +36,11 @@ describe('liveSummary', () => {
   it('shows the keyboard exit fist', () => {
     assert.equal(liveSummary('keyboard', { exit_progress: 0.3 }).tone, 'alert')
   })
+  it('shows a problem the agent reports, shortened', () => {
+    const s = liveSummary('mouse', { error: 'x'.repeat(500) })
+    assert.equal(s.tone, 'alert')
+    assert.ok(s.text.startsWith('Problem: ') && s.text.length < 140)
+  })
   it('shows the settle countdown before the mode starts', () => {
     assert.match(liveSummary('volume', { settling: 1.2 }).text, /Get ready/)
   })

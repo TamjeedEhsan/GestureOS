@@ -36,6 +36,9 @@ export function liveSummary(mode, state) {
   if (Number(state.exit_progress) > 0) {
     return { text: 'Hold the fist to leave the keyboard…', tone: 'alert', progress: state.exit_progress }
   }
+  if (typeof state.error === 'string' && state.error) {
+    return { text: `Problem: ${state.error.slice(0, 120)}`, tone: 'alert', progress: null }
+  }
   if (Number(state.settling) > 0) {
     return { text: `Get ready, starting in ${Math.max(1, Math.ceil(state.settling))} s`, tone: 'warn', progress: null }
   }
