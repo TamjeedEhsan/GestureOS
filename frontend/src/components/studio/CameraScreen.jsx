@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
+import { createDrawingController } from '../../lib/gestureBindings.js'
 import { createHandPainter } from '../../lib/handPainter.js'
 import AgentOverlay from './AgentOverlay.jsx'
+import { EmptyHint, GestureBadge } from './CameraHints.jsx'
 import './CameraScreen.css'
 
 // The big screen in the middle of the Studio. Three layers sit on top of each other:
@@ -12,7 +14,7 @@ import './CameraScreen.css'
 //
 // agent:     the state and actions from useAgent()
 // drawing:   the drawing to draw on (see lib/drawing.js)
-// tool:      { color, erase } - what the pen draws with right now
+// tool:      { color, erase, size } - what the pen draws with right now
 // onCommand: called with 'undo' or 'redo' when the agent reports a gesture
 // notice:    a short message to show on the screen, or ''
 function CameraScreen({ agent, drawing, tool, onCommand, notice }) {
@@ -37,43 +39,35 @@ function CameraScreen({ agent, drawing, tool, onCommand, notice }) {
   }, [drawing])
 
   // The agent tells us when the pen goes down and up, and sends the fingertip every frame.
+  // lib/gestureBindings.js turns those messages into drawing, and the painter shows the cursor.
   useEffect(() => {
-    const painter = createHandPainter(handCanvasRef.current)
-    let penDown = false
-
-    function liftPen() {
-      penDown = false
-      drawing.endStroke()
-    }
+    const controller = createDrawingController({
+      drawing,
+      getTool: () => toolRef.current,
+      onCommand: (name, source) => onCommandRef.current?.(name, source),
+    })
+    const painter = createHandPainter(handCanvasRef.current, () => ({
+      ...toolRef.current,
+      penDown: controller.isPenDown(),
+    }))
 
     const removers = [
       on('hand_landmarks', (data) => {
         painter.draw(data)
-        drawing.resize(data.frame.width, data.frame.height)
-        if (penDown) drawing.addPoint(data.hands[0].landmarks[8], toolRef.current) // 8 = tip of the index finger
+        controller.landmarks(data)
       }),
-      on('drawing_event', ({ event, point }) => {
-        if (event === 'pen_down') {
-          penDown = true
-          if (point) drawing.addPoint(point, toolRef.current)
-        } else if (event === 'pen_up') {
-          if (penDown && point) drawing.addPoint(point, toolRef.current)
-          liftPen()
-        } else {
-          onCommandRef.current?.(event) // 'undo' or 'redo'
-        }
-      }),
+      on('drawing_event', (data) => controller.event(data)),
       on('hand_lost', () => painter.clear()),
       // The camera stopped or the connection dropped: nothing more is coming.
       on('reset', () => {
         painter.clear()
-        liftPen()
+        controller.reset()
       }),
     ]
     return () => {
       removers.forEach((remove) => remove())
       painter.dispose()
-      liftPen()
+      controller.reset()
     }
   }, [on, drawing])
 
@@ -89,7 +83,7 @@ function CameraScreen({ agent, drawing, tool, onCommand, notice }) {
   }, [failedSrc])
 
   return (
-    <div className="camera-screen">
+    <div className={`camera-screen ${running ? '' : 'camera-screen--idle'}`}>
       {src && (
         <img
           key={src}
@@ -118,6 +112,9 @@ function CameraScreen({ agent, drawing, tool, onCommand, notice }) {
           </span>
         </>
       )}
+
+      {running && <GestureBadge on={on} erase={tool.erase} />}
+      {running && handPresent && <EmptyHint drawing={drawing} />}
 
       {notice && (
         <span key={notice} className="camera-screen__notice" role="status">

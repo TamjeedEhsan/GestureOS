@@ -1,0 +1,119 @@
+.drawing-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  align-items: center;
+}
+
+.drawing-toolbar__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3) var(--space-5);
+  width: 100%;
+}
+
+.drawing-toolbar__group {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
+/* Which tool is active */
+.drawing-toolbar__tool {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-4) var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  font-size: 0.9rem;
+}
+
+.drawing-toolbar__swatch {
+  width: 22px;
+  height: 22px;
+  border: 2px solid rgba(23, 26, 22, 0.2);
+  border-radius: 50%;
+}
+
+.drawing-toolbar__swatch--eraser {
+  border-style: dashed;
+  background: var(--color-surface);
+}
+
+.drawing-toolbar__muted {
+  color: var(--color-text-muted);
+}
+
+.drawing-toolbar__size {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.drawing-toolbar__size input {
+  width: min(200px, 40vw);
+  accent-color: var(--near-black);
+  cursor: pointer;
+}
+
+.drawing-toolbar__file {
+  display: none;
+}
+
+.drawing-toolbar__problem {
+  margin: 0;
+  color: var(--coral);
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-align: center;
+}
+
+/* Small white pill buttons, the same look as the status chips above the camera */
+.tool-button {
+  padding: var(--space-1) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.tool-button:hover:not(:disabled) {
+  border-color: var(--color-text);
+}
+
+.tool-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.tool-button--danger {
+  border-color: var(--coral);
+  background: var(--coral);
+  color: var(--color-text-inverse);
+}
+
+@media (max-width: 600px) {
+  .drawing-toolbar__size {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .drawing-toolbar__size input {
+    flex: 1;
+    width: auto;
+  }
+}

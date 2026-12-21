@@ -63,3 +63,14 @@
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
+
+/* Gesture names are words, not single keys, so they get a smaller type size */
+.instructions__key--word {
+  font-size: 0.7rem;
+  letter-spacing: 0.02em;
+}
+
+/* Two lists in one column need a gap between them */
+.instructions + .instructions {
+  margin-top: var(--space-6);
+}

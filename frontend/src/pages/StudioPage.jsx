@@ -1,72 +1,184 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import AgentStatusBar from '../components/studio/AgentStatusBar.jsx'
 import CameraScreen from '../components/studio/CameraScreen.jsx'
 import ColorPalette from '../components/studio/ColorPalette.jsx'
+import DrawingToolbar from '../components/studio/DrawingToolbar.jsx'
+import HandModeSwitch from '../components/studio/HandModeSwitch.jsx'
 import Instructions from '../components/studio/Instructions.jsx'
 import { useAgent } from '../hooks/useAgent.js'
-import { createDrawing } from '../lib/drawing.js'
+import { canUseTwoHands } from '../lib/capabilities.js'
+import { BASE_WIDTH, BRUSH, createDrawing } from '../lib/drawing.js'
+import {
+  DrawingFileError,
+  MAX_FILE_CHARS,
+  clearAutosave,
+  createAutosaver,
+  downloadBlob,
+  parseDrawing,
+  pngFileName,
+  projectFileName,
+  readAutosave,
+  safeStorage,
+  serializeDrawing,
+} from '../lib/persistence.js'
 import { CUSTOM_ID, DEFAULT_CUSTOM_COLOR, PALETTE } from '../lib/palette.js'
+import { shortcutFor } from '../lib/shortcuts.js'
 import './StudioPage.css'
 
-const modeLabels = {
-  1: 'One hand',
-  2: 'Two hands',
+const VALID_HANDS = ['1', '2']
+const SIZE_STEP = { pen: 2, eraser: 10 } // pixels, for the [ and ] keys
+
+// Opens the drawing, bringing back the autosaved picture if there is one.
+function startDrawing() {
+  const drawing = createDrawing()
+  const storage = safeStorage()
+  const saved = storage ? readAutosave(storage) : null
+  if (saved) drawing.restore(saved.strokes)
+  return { drawing, restored: Boolean(saved) }
 }
 
 function StudioPage() {
-  const [searchParams] = useSearchParams()
-  const hands = searchParams.get('hands')
-  const mode = modeLabels[hands]
+  const [searchParams, setSearchParams] = useSearchParams()
+  const requestedHands = searchParams.get('hands')
+  const chosen = VALID_HANDS.includes(requestedHands)
+
   const [colorId, setColorId] = useState(PALETTE[0].id)
   const [customColor, setCustomColor] = useState(DEFAULT_CUSTOM_COLOR)
-  const [drawing] = useState(createDrawing)
-  const [notice, setNotice] = useState('')
+  const [sizes, setSizes] = useState({ pen: BRUSH.pen.default, eraser: BRUSH.eraser.default })
+  const [{ drawing, restored }] = useState(startDrawing)
+  const [notice, setNotice] = useState(restored ? 'Restored your last drawing' : '') // quick message on the camera
+  const [problem, setProblem] = useState('') // something went wrong: stays under the toolbar until the next action
 
   // The connection to the Python agent. It only connects once a mode has been chosen.
-  const agent = useAgent({ enabled: Boolean(mode) })
+  const agent = useAgent({ enabled: chosen })
+  const twoHands = canUseTwoHands(agent.engine)
+  const hands = requestedHands === '2' && twoHands ? 2 : 1
 
   // What the pen draws with: a color, or the eraser
   const tool = useMemo(() => {
-    if (colorId === CUSTOM_ID) return { color: customColor, erase: false }
+    const erase = colorId === 'eraser'
     const choice = PALETTE.find((color) => color.id === colorId)
-    return { color: choice.value, erase: choice.value === null }
-  }, [colorId, customColor])
+    const color = colorId === CUSTOM_ID ? customColor : (choice?.value ?? null)
+    const sizePx = erase ? sizes.eraser : sizes.pen
+    return {
+      color,
+      erase,
+      size: sizePx / BASE_WIDTH, // a share of the picture width, as the drawing wants it
+      sizePx,
+      label: erase ? 'Eraser' : colorId === CUSTOM_ID ? 'Custom pen' : `${choice.label} pen`,
+    }
+  }, [colorId, customColor, sizes])
 
-  // Undo, redo, clear and save. Used by both the keyboard and the hand gestures.
+  // The newest tool, for commands that depend on it (the E and [ ] keys)
+  const toolRef = useRef(tool)
+  const colorIdRef = useRef(colorId)
+  const colorBeforeEraser = useRef(PALETTE[0].id)
+  useEffect(() => {
+    toolRef.current = tool
+    colorIdRef.current = colorId
+    if (colorId !== 'eraser') colorBeforeEraser.current = colorId
+  }, [tool, colorId])
+
+  const changeSize = useCallback((sizePx) => {
+    const kind = toolRef.current.erase ? 'eraser' : 'pen'
+    const { min, max } = BRUSH[kind]
+    setSizes((current) => ({ ...current, [kind]: Math.min(max, Math.max(min, sizePx)) }))
+  }, [])
+
+  // Everything you can do to the drawing. The keyboard, the buttons and the hand gestures
+  // (undo and redo only) all end up here.
   const runCommand = useCallback(
-    (name) => {
-      if (name === 'undo') setNotice(drawing.undo() ? 'Undo' : 'Nothing to undo')
-      else if (name === 'redo') setNotice(drawing.redo() ? 'Redo' : 'Nothing to redo')
-      else if (name === 'clear') {
-        drawing.clear()
-        setNotice('Canvas cleared')
-      } else if (name === 'save') setNotice(drawing.save() ? 'Drawing saved' : 'Nothing to save')
+    async (name) => {
+      setProblem('')
+      try {
+        if (name === 'undo') setNotice(drawing.undo() ? 'Undo' : 'Nothing to undo')
+        else if (name === 'redo') setNotice(drawing.redo() ? 'Redo' : 'Nothing to redo')
+        else if (name === 'clear') setNotice(drawing.clear() ? 'Canvas cleared. Undo brings it back' : 'Nothing to clear')
+        else if (name === 'reset') {
+          drawing.reset()
+          const storage = safeStorage()
+          if (storage) clearAutosave(storage)
+          setNotice('Started a new blank drawing')
+        } else if (name === 'savePng') {
+          const blob = await drawing.toPng()
+          if (!blob) {
+            setNotice('Nothing to save')
+          } else {
+            downloadBlob(blob, pngFileName())
+            setNotice('PNG saved')
+          }
+        } else if (name === 'saveProject') {
+          const strokes = drawing.getStrokes()
+          if (strokes.length === 0) {
+            setNotice('Nothing to save')
+          } else {
+            const text = serializeDrawing(strokes, drawing.getSize())
+            downloadBlob(new Blob([text], { type: 'application/json' }), projectFileName())
+            setNotice('Project saved')
+          }
+        } else if (name === 'toggleEraser') {
+          const erasing = colorIdRef.current === 'eraser'
+          setColorId(erasing ? colorBeforeEraser.current : 'eraser')
+          setNotice(erasing ? 'Pen' : 'Eraser')
+        } else if (name === 'sizeDown' || name === 'sizeUp') {
+          const kind = toolRef.current.erase ? 'eraser' : 'pen'
+          const next = toolRef.current.sizePx + (name === 'sizeUp' ? SIZE_STEP[kind] : -SIZE_STEP[kind])
+          changeSize(next)
+        }
+      } catch {
+        setProblem('That did not work. The browser refused to save the file.')
+      }
     },
-    [drawing],
+    [drawing, changeSize],
   )
 
-  // Keyboard shortcuts: U, R, C and S
+  async function openFile(file) {
+    setProblem('')
+    try {
+      if (file.size > MAX_FILE_CHARS) throw new DrawingFileError('That file is too big to be a GestureOS drawing.')
+      const { strokes } = parseDrawing(await file.text())
+      if (!drawing.load(strokes)) throw new DrawingFileError('That drawing has no strokes in it.')
+      setNotice('Project opened. Undo goes back')
+    } catch (error) {
+      setProblem(error instanceof DrawingFileError ? error.message : 'Could not read that file.')
+    }
+  }
+
+  // Keyboard shortcuts (see lib/shortcuts.js). They are ignored while you type in a box.
   useEffect(() => {
-    const keys = { u: 'undo', r: 'redo', c: 'clear', s: 'save' }
     function handleKey(event) {
-      if (event.ctrlKey || event.metaKey || event.altKey) return // leave Ctrl+S, Ctrl+R etc. alone
-      const command = keys[event.key.toLowerCase()]
-      if (command) runCommand(command)
+      const shortcut = shortcutFor(event)
+      if (!shortcut) return
+      if (shortcut.preventDefault) event.preventDefault()
+      runCommand(shortcut.command)
     }
     window.addEventListener('keydown', handleKey)
     return () => window.removeEventListener('keydown', handleKey)
   }, [runCommand])
 
+  // Keep the drawing in this browser, and write it out one last time when the page closes.
+  useEffect(() => {
+    const storage = safeStorage()
+    if (!storage) return undefined
+    const autosaver = createAutosaver({ drawing, storage, onError: setProblem })
+    window.addEventListener('pagehide', autosaver.flush)
+    return () => {
+      window.removeEventListener('pagehide', autosaver.flush)
+      autosaver.flush()
+      autosaver.dispose()
+    }
+  }, [drawing])
+
   // Hide the message again after a moment
   useEffect(() => {
-    if (!notice) return
-    const timer = setTimeout(() => setNotice(''), 1500)
+    if (!notice) return undefined
+    const timer = setTimeout(() => setNotice(''), 1800)
     return () => clearTimeout(timer)
   }, [notice])
 
   // Opened without choosing: do not switch the webcam on, ask for a choice first.
-  if (!mode) {
+  if (!chosen) {
     return (
       <section className="studio studio--empty">
         <h1 className="studio__title">Gesture Studio</h1>
@@ -81,18 +193,23 @@ function StudioPage() {
     <section className="studio">
       <header className="studio__header">
         <h1 className="studio__title">Gesture Studio</h1>
-        <span className="studio__mode">{mode}</span>
+        <HandModeSwitch
+          hands={hands}
+          twoHands={twoHands}
+          onChange={(count) => setSearchParams({ hands: String(count) }, { replace: true })}
+        />
       </header>
 
-      {hands === '2' && (
+      {requestedHands === '2' && !twoHands && (
         <p className="studio__note">
-          Two-hand tracking is coming soon. For now the agent follows one hand.
+          Two-hand tracking is not available yet, so the agent follows one hand.
         </p>
       )}
 
       <div className="studio__layout">
         <aside className="studio__side studio__side--left">
           <Instructions group="modes" />
+          <Instructions group="gestures" />
         </aside>
 
         <div className="studio__center">
@@ -100,6 +217,15 @@ function StudioPage() {
             <AgentStatusBar agent={agent} />
             <CameraScreen agent={agent} drawing={drawing} tool={tool} onCommand={runCommand} notice={notice} />
           </div>
+          <DrawingToolbar
+            drawing={drawing}
+            tool={tool}
+            sizePx={tool.sizePx}
+            onSizeChange={changeSize}
+            onCommand={runCommand}
+            onOpenFile={openFile}
+            problem={problem}
+          />
           <ColorPalette
             selectedId={colorId}
             onSelect={setColorId}

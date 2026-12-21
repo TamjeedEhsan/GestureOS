@@ -84,6 +84,74 @@
   font-size: clamp(1.6rem, 4vw, 2.2rem);
 }
 
+.studio__note {
+  max-width: 880px;
+}
+
+/* Instructions on the left, camera in the middle, instructions on the right */
+.studio__layout {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr) 200px;
+  grid-template-areas: 'left center right';
+  align-items: start;
+  gap: var(--space-6);
+}
+
+.studio__side--left {
+  grid-area: left;
+}
+
+.studio__side--right {
+  grid-area: right;
+}
+
+.studio__stage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.studio__center {
+  grid-area: center;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5); /* space between the screen and the colors */
+}
+
+/* Narrower windows: camera on top, the two lists side by side underneath */
+@media (max-width: 1000px) {
+  .studio__layout {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas:
+      'center center'
+      'left right';
+    gap: var(--space-5);
+  }
+}
+
+@media (max-width: 600px) {
+  .studio__layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'center'
+      'left'
+      'right';
+  }
+}
+
+.studio__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+}
+
+.studio__title {
+  margin: 0;
+  font-size: clamp(1.6rem, 4vw, 2.2rem);
+}
+
 .studio__mode {
   padding: var(--space-1) var(--space-3);
   border-radius: var(--radius-pill);
