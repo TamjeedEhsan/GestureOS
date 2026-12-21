@@ -9,10 +9,19 @@ The methods are the whole interface:
     move_mouse(x, y)                        click()
     press_key(name)                         get_volume() -> 0.0 .. 1.0
     set_volume(level)                       set_zoom(steps)   (1 = no zoom)
-    reset_zoom()
+    reset_zoom()                            mouse_down()      mouse_up()
+    scroll(lines)  (positive = up)          get_mute() -> bool     set_mute(muted)
+    capabilities() -> {mode: (works, reason)}
+
+Nothing here runs a command or opens a program. The only keys it will press are the ones in
+ALLOWED_KEYS, so a bug (or a bad message) cannot type arbitrary text into the computer.
 """
+import importlib.util
+import sys
 
 MAX_ZOOM_STEPS = 5
+MAX_SCROLL_LINES = 20       # one call never scrolls more than this
+ALLOWED_KEYS = frozenset({"playpause", "nexttrack", "prevtrack", "volumemute"})
 
 
 class SystemControl:
@@ -43,7 +52,20 @@ class SystemControl:
     def click(self):
         self._pyautogui().click()
 
+    def mouse_down(self):
+        self._pyautogui().mouseDown()
+
+    def mouse_up(self):
+        self._pyautogui().mouseUp()
+
+    def scroll(self, lines):
+        lines = int(max(-MAX_SCROLL_LINES, min(MAX_SCROLL_LINES, lines)))
+        if lines:
+            self._pyautogui().scroll(lines)
+
     def press_key(self, name):
+        if name not in ALLOWED_KEYS:
+            raise ValueError(f"key {name!r} is not allowed")
         self._pyautogui().press(name)
 
     # --- volume (Windows only) --------------------------------------------------------
@@ -66,6 +88,38 @@ class SystemControl:
     def set_volume(self, level):
         level = min(1.0, max(0.0, level))
         self._volume_endpoint().SetMasterVolumeLevelScalar(level, None)
+
+    def get_mute(self):
+        return bool(self._volume_endpoint().GetMute())
+
+    def set_mute(self, muted):
+        self._volume_endpoint().SetMute(1 if muted else 0, None)
+
+    # --- what works on this computer ----------------------------------------------------
+    def capabilities(self):
+        """{mode: (works, reason)} for the modes that act on the computer. The reason is shown to the person."""
+        def has(name):
+            try:
+                return importlib.util.find_spec(name) is not None
+            except (ImportError, ValueError):
+                return False
+
+        windows = sys.platform == "win32"
+        pyautogui = has("pyautogui")
+        need_gui = "The pyautogui package is not installed (pip install pyautogui)."
+        only_windows = "This mode only works on Windows."
+        result = {
+            "mouse": (pyautogui, "" if pyautogui else need_gui),
+            "media": (pyautogui, "" if pyautogui else need_gui),
+        }
+        if not windows:
+            result["volume"] = (False, only_windows)
+            result["zoom"] = (False, only_windows)
+        else:
+            audio = has("pycaw") and has("comtypes")
+            result["volume"] = (audio, "" if audio else "The pycaw package is not installed (pip install pycaw).")
+            result["zoom"] = (pyautogui, "" if pyautogui else need_gui)
+        return result
 
     # --- screen zoom (Windows Magnifier) ----------------------------------------------
     # Windows has no "set zoom to X" call, so this presses the Magnifier shortcuts:

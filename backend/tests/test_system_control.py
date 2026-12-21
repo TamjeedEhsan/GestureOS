@@ -99,3 +99,67 @@ def test_volume_is_kept_between_0_and_1(monkeypatch):
     assert endpoint.level == 1.0
     system.set_volume(-1)
     assert endpoint.level == 0.0
+
+
+# --- Phase 6: drag, scroll, mute, allowed keys, what works here ---------------------------------------
+def test_mouse_buttons_and_scrolling_go_to_pyautogui(pg):
+    pg.downs, pg.ups, pg.scrolls = [], [], []
+    pg.mouseDown = lambda: pg.downs.append(1)
+    pg.mouseUp = lambda: pg.ups.append(1)
+    pg.scroll = pg.scrolls.append
+    system = SystemControl()
+    system.mouse_down()
+    system.mouse_up()
+    system.scroll(3)
+    system.scroll(0)                                            # nothing to do: no call
+    system.scroll(-4.9)
+    assert (pg.downs, pg.ups, pg.scrolls) == ([1], [1], [3, -4])
+
+
+def test_one_scroll_call_is_limited(pg):
+    pg.scrolls = []
+    pg.scroll = pg.scrolls.append
+    system = SystemControl()
+    system.scroll(10_000)
+    system.scroll(-10_000)
+    assert pg.scrolls == [20, -20]
+
+
+@pytest.mark.parametrize("name", ["playpause", "nexttrack", "prevtrack", "volumemute"])
+def test_the_media_keys_are_allowed(pg, name):
+    SystemControl().press_key(name)
+    assert pg.presses == [name]
+
+
+@pytest.mark.parametrize("name", ["a", "enter", "win", "delete", "alt", "f4", "", "playpause ", "ctrl+c", None, 5])
+def test_no_other_key_can_be_pressed(pg, name):
+    with pytest.raises(ValueError, match="not allowed"):
+        SystemControl().press_key(name)
+    assert pg.presses == []
+
+
+def test_mute_uses_the_audio_endpoint():
+    system = SystemControl()
+    calls = []
+    system._endpoint = types.SimpleNamespace(GetMute=lambda: 1, SetMute=lambda value, ctx: calls.append(value))
+    assert system.get_mute() is True
+    system.set_mute(False)
+    system.set_mute(True)
+    assert calls == [0, 1]
+
+
+def test_capabilities_say_what_works_and_why_not(monkeypatch):
+    import system_control
+    present = {"pyautogui": True, "pycaw": False, "comtypes": True}
+    monkeypatch.setattr(system_control.importlib.util, "find_spec", lambda name: object() if present.get(name) else None)
+    monkeypatch.setattr(system_control.sys, "platform", "win32")
+    caps = SystemControl().capabilities()
+    assert caps["mouse"] == (True, "") and caps["media"] == (True, "") and caps["zoom"] == (True, "")
+    works, why = caps["volume"]
+    assert works is False and "pycaw" in why
+    monkeypatch.setattr(system_control.sys, "platform", "linux")
+    caps = SystemControl().capabilities()
+    assert caps["volume"][0] is False and caps["zoom"][0] is False and "Windows" in caps["zoom"][1]
+    assert caps["mouse"] == (True, "")
+    present["pyautogui"] = False
+    assert SystemControl().capabilities()["mouse"][0] is False

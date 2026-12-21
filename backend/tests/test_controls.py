@@ -1,3 +1,5 @@
+import pytest
+
 from gestures import DrawMode
 from media_control import MediaController
 from mouse_control import MouseController
@@ -19,39 +21,173 @@ def test_mouse_moves_towards_the_fingertip_and_smooths(system, make_hand):
     assert state["box"] == [100 / W, 100 / H, 540 / W, 260 / H]
 
 
-def test_mouse_clicks_once_per_pinch_and_does_not_move_while_pinching(system, make_hand):
-    mouse = MouseController(W, H, system)
-    mouse.activate()
-    pinch, open_hand = make_hand(pinch=0.2), make_hand(pinch=0.8)
-    mouse.update(open_hand, -0.1)                        # the hand has been seen open: clicking is allowed
+def opened(mouse, make_hand, now=-1.0):
+    """The hand has been seen with the pinch open, so a click is allowed."""
+    mouse.update(make_hand(pinch=0.8), now)
+    system = mouse.system
     system.calls.clear()
-    mouse.update(pinch, 0)
-    mouse.update(pinch, 0.1)
-    assert len(system.named("click")) == 1 and not system.named("move")
-    mouse.update(open_hand, 0.2)
-    mouse.update(pinch, 0.3)
-    assert len(system.named("click")) == 2
 
 
-def test_mouse_does_not_click_for_a_pinch_that_was_already_closed_when_the_mode_started(system, make_hand):
+PINCH, OPEN = 0.2, 0.8
+PEACE = (0, 1, 1, 0, 0)
+
+
+def test_a_quick_pinch_is_a_click_when_it_opens_and_the_cursor_stays_still(system, make_hand):
     mouse = MouseController(W, H, system)
     mouse.activate()
-    pinch, open_hand = make_hand(pinch=0.2), make_hand(pinch=0.8)
-    for t in (0, 0.1, 0.2):
-        mouse.update(pinch, t)
-    assert not system.named("click")                     # still pinching: nothing
-    mouse.update(open_hand, 0.3)
-    mouse.update(pinch, 0.4)
-    assert len(system.named("click")) == 1               # a new pinch is a click
+    opened(mouse, make_hand)
+    mouse.update(make_hand(pinch=PINCH), 0.0)
+    mouse.update(make_hand(pinch=PINCH), 0.2)
+    assert not system.named("click") and not system.named("move")      # nothing yet, and no drift
+    state = mouse.update(make_hand(pinch=OPEN), 0.3)
+    assert len(system.named("click")) == 1 and state["action"] == "click"
+    mouse.update(make_hand(pinch=OPEN), 0.4)
+    assert len(system.named("click")) == 1                              # one pinch, one click
 
 
-def test_mouse_needs_the_hand_to_be_seen_open_again_after_activate(system, make_hand):
+def test_two_quick_pinches_closer_than_the_cooldown_are_one_click(system, make_hand):
     mouse = MouseController(W, H, system)
     mouse.activate()
-    mouse.update(make_hand(pinch=0.8), 0)
-    mouse.activate()                                     # the mode starts again
-    mouse.update(make_hand(pinch=0.2), 1)
-    assert not system.named("click")
+    opened(mouse, make_hand)
+    for start in (0.0, 0.2):                                            # 0.2 s apart, cooldown is 0.4 s
+        mouse.update(make_hand(pinch=PINCH), start)
+        mouse.update(make_hand(pinch=OPEN), start + 0.05)
+    assert len(system.named("click")) == 1
+    mouse.update(make_hand(pinch=PINCH), 0.6)
+    mouse.update(make_hand(pinch=OPEN), 0.65)
+    assert len(system.named("click")) == 2                              # far enough apart: a second click
+
+
+def test_a_pinch_held_for_the_drag_time_presses_the_button_follows_the_finger_and_releases(system, make_hand):
+    mouse = MouseController(W, H, system)
+    mouse.activate()
+    opened(mouse, make_hand)
+    mouse.update(make_hand(pinch=PINCH, tip=(200, 100)), 0.0)
+    assert not system.named("mouse_down")
+    state = mouse.update(make_hand(pinch=PINCH, tip=(200, 100)), 0.5)
+    assert system.named("mouse_down") and state["dragging"] is True
+    system.calls.clear()
+    mouse.update(make_hand(pinch=PINCH, tip=(400, 200)), 0.6)
+    assert system.named("move")                                         # the cursor follows while dragging
+    state = mouse.update(make_hand(pinch=OPEN, tip=(400, 200)), 0.7)
+    assert system.named("mouse_up") and state["dragging"] is False
+    assert not system.named("click")                                    # a drag is not also a click
+
+
+def test_losing_the_hand_or_leaving_the_mode_while_dragging_lets_go_of_the_button(system, make_hand):
+    for how in ("hand lost", "deactivate"):
+        system.calls.clear()
+        mouse = MouseController(W, H, system)
+        mouse.activate()
+        opened(mouse, make_hand)
+        mouse.update(make_hand(pinch=PINCH), 0.0)
+        mouse.update(make_hand(pinch=PINCH), 0.6)
+        assert system.named("mouse_down")
+        if how == "hand lost":
+            assert mouse.update(None, 0.7)["dragging"] is False
+        else:
+            mouse.deactivate()
+        assert len(system.named("mouse_up")) == 1, how
+        mouse.deactivate()
+        assert len(system.named("mouse_up")) == 1, "released only once"
+
+
+def test_a_pinch_that_is_already_closed_when_the_mode_starts_is_neither_click_nor_drag(system, make_hand):
+    mouse = MouseController(W, H, system)
+    mouse.activate()
+    for t in (0.0, 0.3, 0.6, 1.0):
+        mouse.update(make_hand(pinch=PINCH), t)
+    mouse.update(make_hand(pinch=OPEN), 1.1)
+    assert not system.named("click") and not system.named("mouse_down")
+    mouse.update(make_hand(pinch=PINCH), 1.5)
+    mouse.update(make_hand(pinch=OPEN), 1.6)
+    assert len(system.named("click")) == 1                              # a new pinch is a click
+
+
+def test_index_and_middle_finger_scroll_with_the_hand_and_leave_the_cursor_alone(system, make_hand):
+    mouse = MouseController(W, H, system)
+    mouse.activate()
+    opened(mouse, make_hand)
+    mouse.update(make_hand(fingers=PEACE, tip=(320, 200)), 0.0)         # the start: nothing yet
+    assert not system.named("scroll")
+    state = mouse.update(make_hand(fingers=PEACE, tip=(320, 160)), 0.1)  # hand moved up by 40 of 360 px
+    scrolled_up = system.named("scroll")
+    assert scrolled_up and scrolled_up[0][1] > 0 and state["scrolling"] is True
+    mouse.update(make_hand(fingers=PEACE, tip=(320, 260)), 0.2)         # hand moved down
+    assert system.named("scroll")[-1][1] < 0
+    assert not system.named("move") and not system.named("click")
+
+
+def test_scroll_speed_setting_changes_how_far_the_page_moves(system, make_hand):
+    totals = {}
+    for speed in (2, 8):
+        system.calls.clear()
+        mouse = MouseController(W, H, system)
+        mouse.activate()
+        mouse.configure(scroll_speed=speed)
+        opened(mouse, make_hand)
+        mouse.update(make_hand(fingers=PEACE, tip=(320, 200)), 0.0)
+        mouse.update(make_hand(fingers=PEACE, tip=(320, 120)), 0.1)
+        totals[speed] = sum(c[1] for c in system.named("scroll"))
+    assert totals[8] > totals[2] * 3 > 0
+
+
+def test_a_small_hand_movement_adds_up_to_whole_lines_and_nothing_is_lost(system, make_hand):
+    mouse = MouseController(W, H, system)
+    mouse.activate()
+    opened(mouse, make_hand)
+    y = 200
+    mouse.update(make_hand(fingers=PEACE, tip=(320, y)), 0.0)
+    for i in range(1, 40):
+        mouse.update(make_hand(fingers=PEACE, tip=(320, y - i)), i / 30)   # one pixel up per picture
+    total = sum(c[1] for c in system.named("scroll"))
+    expected = 39 / H * 5 * 30                                          # speed 5, 30 lines per picture height
+    assert abs(total - expected) <= 1
+
+
+def test_the_peace_sign_never_scrolls_while_pinching_or_dragging(system, make_hand):
+    mouse = MouseController(W, H, system)
+    mouse.activate()
+    opened(mouse, make_hand)
+    mouse.update(make_hand(fingers=PEACE, pinch=PINCH, tip=(320, 200)), 0.0)
+    mouse.update(make_hand(fingers=PEACE, pinch=PINCH, tip=(320, 100)), 0.1)
+    assert not system.named("scroll")
+
+
+def test_sensitivity_changes_how_much_of_the_picture_reaches_the_screen(system, make_hand):
+    results = {}
+    for sensitivity in (0.5, 1.0, 2.0):
+        system.calls.clear()
+        system.mouse = (100, 100)
+        mouse = MouseController(W, H, system, smoothing=2)
+        mouse.activate()
+        mouse.configure(sensitivity=sensitivity)
+        mouse.update(make_hand(tip=(400, 180)), 0)                       # right of the middle
+        _, x, _ = system.named("move")[0]
+        results[sensitivity] = x
+        assert mouse.update(make_hand(tip=(400, 180)), 0.1)["box"][0] == pytest.approx(mouse.margin / W)
+    assert results[0.5] < results[1.0] < results[2.0]
+
+
+def test_smoothing_setting_makes_the_cursor_slower_or_steadier(system, make_hand):
+    steps = {}
+    for smoothing in (2, 12):
+        system.calls.clear()
+        system.mouse = (100, 100)
+        mouse = MouseController(W, H, system)
+        mouse.activate()
+        mouse.configure(smoothing=smoothing)
+        mouse.update(make_hand(tip=(500, 180)), 0)
+        steps[smoothing] = system.named("move")[0][1] - 100
+    assert steps[2] > steps[12] * 4
+
+
+def test_mouse_settings_are_checked(system):
+    mouse = MouseController(W, H, system)
+    for bad in ({"sensitivity": 5}, {"smoothing": 0}, {"nope": 1}, {"scroll_speed": "fast"}, {"click_cooldown": float("nan")}):
+        with pytest.raises(ValueError):
+            mouse.configure(**bad)
+    assert mouse.sensitivity == 1.0 and mouse.smoothing == 5
 
 
 def test_mouse_does_nothing_without_a_hand(system):
@@ -174,6 +310,94 @@ def test_volume_entering_again_does_not_follow_the_hand(system, make_hand):
     assert state["engaged"] is False and state["level"] == 0.2
 
 
+THREE = (0, 1, 1, 1, 0)       # index, middle and ring finger up
+
+
+def mute_ready(volume, make_hand, system):
+    volume.activate()
+    volume.update(make_hand(fingers=(0, 1, 0, 0, 0), pinch=pinch_for(0.5)), -1.0)     # another shape seen first
+    system.calls.clear()
+
+
+def test_three_fingers_held_toggle_the_mute_and_never_move_the_volume(system, make_hand):
+    volume = VolumeController(system)
+    mute_ready(volume, make_hand, system)
+    state = volume.update(make_hand(fingers=THREE, pinch=1.4), 0.0)
+    assert state["muted"] is False and state["mute_progress"] == 0.0
+    state = volume.update(make_hand(fingers=THREE, pinch=1.4), 0.4)
+    assert 0.4 < state["mute_progress"] < 0.6 and not system.named("mute")
+    state = volume.update(make_hand(fingers=THREE, pinch=1.4), 0.8)
+    assert system.named("mute") == [("mute", True)] and state["muted"] is True
+    assert not system.named("volume") and volume.level == 0.5
+    assert volume.update(make_hand(fingers=THREE, pinch=1.4), 1.2)["mute_progress"] == 0.0   # cooldown
+
+
+def test_the_mute_toggles_back_and_cannot_repeat_within_the_cooldown(system, make_hand):
+    volume = VolumeController(system)
+    mute_ready(volume, make_hand, system)
+    for t in (0.0, 0.8):
+        volume.update(make_hand(fingers=THREE), t)
+    volume.update(make_hand(fingers=(0, 1, 0, 0, 0)), 0.9)
+    for t in (1.0, 1.8):
+        volume.update(make_hand(fingers=THREE), t)           # 1.0 s after the first: still cooling down
+    assert system.named("mute") == [("mute", True)]
+    volume.update(make_hand(fingers=(0, 1, 0, 0, 0)), 2.0)
+    for t in (2.4, 3.2):
+        volume.update(make_hand(fingers=THREE), t)
+    assert system.named("mute") == [("mute", True), ("mute", False)]
+
+
+def test_the_mute_shape_held_when_the_mode_starts_does_nothing_until_another_shape_is_seen(system, make_hand):
+    volume = VolumeController(system)
+    volume.activate()
+    for t in (0.0, 0.5, 1.0, 2.0):
+        volume.update(make_hand(fingers=THREE), t)
+    assert not system.named("mute")
+
+
+def test_a_shorter_hold_or_losing_the_hand_cancels_the_mute(system, make_hand):
+    volume = VolumeController(system)
+    mute_ready(volume, make_hand, system)
+    volume.update(make_hand(fingers=THREE), 0.0)
+    volume.update(make_hand(fingers=(0, 1, 0, 0, 0)), 0.5)
+    volume.update(make_hand(fingers=THREE), 0.6)
+    volume.update(None, 1.0)
+    volume.update(make_hand(fingers=THREE), 1.1)
+    volume.update(make_hand(fingers=THREE), 1.7)
+    assert not system.named("mute")
+
+
+def test_mute_starts_from_the_real_state_and_is_unavailable_when_the_computer_cannot_tell(system, make_hand):
+    system.muted = True
+    volume = VolumeController(system)
+    volume.activate()
+    assert volume.update(None, 0)["muted"] is True
+
+    class NoMute:
+        def get_volume(self):
+            return 0.5
+
+        def set_volume(self, level):
+            pass
+
+    volume = VolumeController(NoMute())
+    volume.activate()
+    state = volume.update(make_hand(fingers=THREE), 0)
+    assert state["muted"] is None and state["mute_progress"] == 0.0
+
+
+def test_volume_speed_setting(system, make_hand):
+    volume = VolumeController(system)
+    volume.activate()
+    volume.configure(speed=100)
+    volume.update(make_hand(pinch=pinch_for(0.5)), 0.0)
+    levels = run_volume(volume, make_hand, 1.4, 0.4, start=0.03)
+    assert 0.5 + 0.35 <= levels[-1] <= 0.5 + 0.44
+    for bad in (5, 500, "fast", True):
+        with pytest.raises(ValueError):
+            volume.configure(speed=bad)
+
+
 # --- zoom -----------------------------------------------------------------------------
 def test_zoom_does_not_jump_to_where_the_hand_is_when_the_mode_starts(system, make_hand):
     zoom = ZoomController(system)
@@ -218,6 +442,20 @@ def test_zoom_needs_a_new_pickup_after_losing_the_hand_or_entering_again(system,
     zoom.update(make_hand(pinch=0.25), 0.09)
     zoom.activate()
     assert zoom.update(make_hand(pinch=1.4), 0.12)["engaged"] is False
+
+
+def test_the_strongest_zoom_setting_limits_the_screen_and_lowers_an_existing_zoom(system, make_hand):
+    zoom = ZoomController(system)
+    zoom.activate()
+    zoom.configure(max_zoom=3)
+    zoom.update(make_hand(pinch=0.25), 0)
+    for t in range(1, 40):
+        zoom.update(make_hand(pinch=1.4), t / 30)
+    assert max(c[1] for c in system.named("zoom")) == 3
+    zoom.configure(max_zoom=2)
+    assert zoom.steps == 2 and system.named("zoom")[-1] == ("zoom", 2)
+    with pytest.raises(ValueError):
+        zoom.configure(max_zoom=9)
 
 
 def test_zoom_reset_gives_the_screen_back(system, make_hand):
@@ -290,6 +528,17 @@ def test_media_waits_before_it_can_fire_again(system, make_hand):
     media.update(hand, 2.3)
     media.update(hand, 3.0)
     assert len(system.named("key")) == 2
+
+
+def test_the_media_hold_time_setting(system, make_hand):
+    media = ready_media(system, make_hand, cooldown=0)
+    media.configure(hold_seconds=0.4)
+    media.update(make_hand(fingers=PALM), 0.0)
+    media.update(make_hand(fingers=PALM), 0.4)
+    assert system.named("key") == [("key", "playpause")]
+    for bad in (0.1, 5, "x"):
+        with pytest.raises(ValueError):
+            media.configure(hold_seconds=bad)
 
 
 def test_media_next_and_previous(system, make_hand):

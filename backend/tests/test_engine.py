@@ -110,7 +110,7 @@ def test_switching_modes_deactivates_the_old_and_activates_the_new(engine):
     engine.set_mode("keyboard")
     engine.set_mode("keyboard")                           # same mode again: nothing happens
     assert log == [("draw", "deactivate"), ("keyboard", "activate")]
-    assert engine.process(FRAME, 0)["state"] == {"seen": False}
+    assert engine.process(FRAME, 0)["state"] == {"seen": False, "exit_progress": 0.0}
 
 
 def test_computer_controls_stay_off_until_armed(engine, system):
@@ -211,13 +211,12 @@ def test_the_settle_time_starts_again_for_every_system_mode_and_every_arming(eng
     assert engine.process(FRAME, 4.5)["state"]["seen"] is False
 
 
-def test_modes_that_stay_inside_the_app_have_no_settle_time_and_no_emergency_stop(engine, tracker, make_hand):
+def test_keyboard_mode_has_no_settle_time_and_no_emergency_stop_but_an_exit_fist(engine, tracker, make_hand):
     engine.set_mode("keyboard")
-    tracker.hands = [make_hand(fingers=FIST)]
-    for t in (0.0, 1.0, 5.0):
-        result = engine.process(FRAME, t)
-        assert "settling" not in result["state"] and "emergency_progress" not in result["state"]
-        assert result["mode"] == "keyboard"
+    tracker.hands = [make_hand(fingers=PEN)]
+    result = engine.process(FRAME, 0.0)
+    assert "settling" not in result["state"] and "emergency_progress" not in result["state"]
+    assert result["state"]["exit_progress"] == 0.0
 
 
 def test_a_real_mouse_does_not_click_a_pinch_that_is_already_closed_after_the_delay(engine, tracker, system, make_hand):
@@ -225,11 +224,13 @@ def test_a_real_mouse_does_not_click_a_pinch_that_is_already_closed_after_the_de
     tracker.hands = [make_hand(pinch=0.2)]
     for t in (0.0, 1.0, 1.6, 2.0, 3.0):
         engine.process(FRAME, t)
-    assert not system.named("click")
+    assert not system.named("click") and not system.named("mouse_down")
     tracker.hands = [make_hand(pinch=0.8)]
     engine.process(FRAME, 3.1)
     tracker.hands = [make_hand(pinch=0.2)]
     engine.process(FRAME, 3.2)
+    tracker.hands = [make_hand(pinch=0.8)]
+    engine.process(FRAME, 3.3)                                       # the pinch opens: that is the click
     assert len(system.named("click")) == 1
 
 
@@ -393,3 +394,131 @@ def test_the_default_tracker_is_the_real_one(world):
     assert result["hands"] and result["state"]["pose"] == "pen"
     engine.close()
     assert world["tracker_closed"]
+
+
+# --- keyboard: the exit fist --------------------------------------------------------------------------
+def test_a_fist_held_for_1_5_seconds_leaves_keyboard_mode_and_types_nothing(engine, tracker, make_hand):
+    engine.set_mode("keyboard")
+    tracker.hands = [make_hand(fingers=FIST, pinch=0.1)]            # fist: thumb and index close together
+    for i in range(0, 44):
+        result = engine.process(FRAME, i / 30)
+        assert result["mode"] == "keyboard" and result["events"] == [] and result["state"]["pressed"] is None
+    assert 0.9 < result["state"]["exit_progress"] < 1.0
+    result = engine.process(FRAME, 1.5)
+    assert result["events"] == ["exit_mode"] and result["mode"] == "draw" and engine.mode == "draw"
+    assert engine.controls["keyboard"].text == ""                   # the closing hand typed nothing
+
+
+def test_keyboard_exit_needs_a_fist_and_a_flickering_fist_keeps_counting(engine, tracker, make_hand):
+    engine.set_mode("keyboard")
+    for fingers in ((0, 1, 0, 0, 0), (0, 1, 1, 1, 1), (1, 1, 1, 1, 1)):
+        tracker.hands = [make_hand(fingers=fingers)]
+        for i in range(0, 120):
+            assert engine.process(FRAME, i / 30)["mode"] == "keyboard"
+    fist, flat = make_hand(fingers=FIST), make_hand(fingers=PEN)
+    tracker.hands = [fist]
+    engine.process(FRAME, 10.0)
+    tracker.hands = [flat]
+    engine.process(FRAME, 10.2)
+    tracker.hands = [fist]
+    engine.process(FRAME, 10.3)
+    assert engine.process(FRAME, 11.5)["events"] == ["exit_mode"]
+
+
+def test_a_keyboard_press_still_works_and_a_new_keyboard_session_starts_fresh(engine, tracker, make_hand):
+    engine.set_mode("keyboard")
+    key = engine.controls["keyboard"].keys[0]
+    x, y = (key[1] + key[3]) // 2, (key[2] + key[4]) // 2
+    tracker.hands = [make_hand(tip=(x, y), pinch=0.8)]
+    engine.process(FRAME, 0.0)
+    tracker.hands = [make_hand(tip=(x, y), pinch=0.1)]
+    assert engine.process(FRAME, 0.1)["state"]["pressed"] == key[0]
+    engine.set_mode("draw")
+    engine.set_mode("keyboard")
+    assert engine.process(FRAME, 5.0)["state"]["exit_progress"] == 0.0
+
+
+# --- settings -----------------------------------------------------------------------------------------
+def test_configure_changes_a_mode_and_remembers_it(engine):
+    engine.configure("mouse", {"sensitivity": 1.5, "smoothing": 8})
+    assert engine.controls["mouse"].sensitivity == 1.5 and engine.controls["mouse"].smoothing == 8
+    assert engine.settings["mouse"]["sensitivity"] == 1.5
+    assert engine.settings["media"] == {"hold_seconds": 0.7}          # the others are untouched
+
+
+@pytest.mark.parametrize("mode,values", [("dance", {}), ("mouse", {"sensitivity": 9}), ("mouse", {"x": 1}),
+                                         ("draw", {"y": 1})])
+def test_configure_refuses_bad_input_and_changes_nothing(engine, mode, values):
+    before = {m: dict(v) for m, v in engine.settings.items()}
+    with pytest.raises(ValueError):
+        engine.configure(mode, values)
+    assert engine.settings == before
+
+
+def test_apply_settings_gives_every_mode_its_settings(engine):
+    engine.apply_settings({"mouse": {"scroll_speed": 9}, "volume": {"speed": 60}, "draw": {}})
+    assert engine.controls["mouse"].scroll_speed == 9 and engine.controls["volume"].max_rate == 0.6
+
+
+# --- only one mode runs, and every mode lets go of what it holds --------------------------------------
+def test_switching_modes_never_leaves_two_system_modes_live(engine, tracker, system, make_hand):
+    log = []
+    for name in ("mouse", "volume", "zoom", "media"):
+        engine.controls[name] = Spy(log, name)
+    engine.set_armed(True)
+    live = []
+    for name in ("mouse", "volume", "zoom", "media", "mouse"):
+        engine.set_mode(name)
+        tracker.hands = [make_hand(fingers=PEN)]
+        engine.process(FRAME, 100.0 + len(live))
+        live.append(name)
+    updates = [entry for entry in log if entry[1] == "update"]
+    assert len(updates) == 5 and [u[0] for u in updates] == live          # exactly one control per picture
+    activations = [e for e in log if e[1] in ("activate", "deactivate")]
+    state = {}
+    for name, what in activations:                                         # never two active at once
+        state[name] = what == "activate"
+        assert sum(state.values()) <= 1
+
+
+def test_a_drag_is_released_when_the_mode_changes_the_emergency_fires_or_the_engine_closes(engine, tracker, system, make_hand):
+    def start_drag():
+        engine.set_armed(True)
+        engine.set_mode("mouse")
+        tracker.hands = [make_hand(pinch=0.8)]
+        engine.process(FRAME, 10.0)
+        engine.process(FRAME, 12.0)
+        tracker.hands = [make_hand(pinch=0.1)]
+        engine.process(FRAME, 12.1)
+        engine.process(FRAME, 12.8)
+        assert system.named("mouse_down") and not system.named("mouse_up")
+
+    start_drag()
+    engine.set_mode("volume")
+    assert len(system.named("mouse_up")) == 1
+    system.calls.clear()
+    engine.set_mode("draw")
+    engine.set_armed(False)
+    start_drag()
+    engine.set_armed(False)
+    assert len(system.named("mouse_up")) == 1
+    system.calls.clear()
+    engine.set_mode("draw")
+    start_drag()
+    engine.close()
+    assert len(system.named("mouse_up")) == 1
+
+
+def test_a_fist_during_a_drag_lets_go_at_once(engine, tracker, system, make_hand):
+    engine.set_armed(True)
+    engine.set_mode("mouse")
+    tracker.hands = [make_hand(pinch=0.8)]
+    engine.process(FRAME, 10.0)
+    engine.process(FRAME, 12.0)
+    tracker.hands = [make_hand(pinch=0.1)]
+    engine.process(FRAME, 12.1)
+    engine.process(FRAME, 12.8)
+    assert system.named("mouse_down")
+    tracker.hands = [make_hand(fingers=FIST, pinch=0.1)]
+    engine.process(FRAME, 12.9)                                       # the control sees no hand: it lets go
+    assert len(system.named("mouse_up")) == 1

@@ -80,7 +80,8 @@ def test_logging_out_ends_the_session(client):
 # --- authentication on every route ---------------------------------------------------------------------
 PROTECTED = [("GET", "/agent"), ("GET", "/engine"), ("POST", "/engine/start"), ("POST", "/engine/stop"),
              ("GET", "/modes"), ("POST", "/modes/draw/activate"), ("POST", "/modes/draw/deactivate"),
-             ("GET", "/settings"), ("PATCH", "/settings"), ("DELETE", "/session"), ("POST", "/preview/ticket")]
+             ("GET", "/settings"), ("PATCH", "/settings"), ("DELETE", "/session"), ("POST", "/preview/ticket"),
+             ("GET", "/modes/settings"), ("PATCH", "/modes/mouse/settings")]
 
 
 @pytest.mark.parametrize("method,path", PROTECTED)
@@ -162,7 +163,8 @@ def test_modes_listing(client):
     body = client.get(f"{API}/modes", headers=headers).json()
     assert body["active"] == "draw"
     assert [m["id"] for m in body["modes"]] == ["draw", "keyboard", "mouse", "volume", "zoom", "media"]
-    assert set(body["modes"][0]) == {"id", "name", "description", "requires_system_control", "available", "active"}
+    assert set(body["modes"][0]) == {"id", "name", "description", "notes", "requires_system_control", "available",
+                                     "unavailable_reason", "active", "gestures", "has_settings"}
 
 
 def test_activate_and_deactivate_a_mode(client, world):
@@ -381,7 +383,8 @@ def test_no_endpoint_can_run_commands_or_code(service, sessions):
     with TestClient(create_app(service=service, sessions=sessions, dev_docs=True), base_url="http://127.0.0.1:8000") as dev:
         paths = sorted(dev.get(f"{API}/openapi.json").json()["paths"])
     assert paths == [f"{API}/agent", f"{API}/engine", f"{API}/engine/start", f"{API}/engine/stop",
-                     f"{API}/modes", f"{API}/modes/{{mode}}/activate", f"{API}/modes/{{mode}}/deactivate",
+                     f"{API}/modes", f"{API}/modes/settings", f"{API}/modes/{{mode}}/activate",
+                     f"{API}/modes/{{mode}}/deactivate", f"{API}/modes/{{mode}}/settings",
                      f"{API}/preview", f"{API}/preview/ticket", f"{API}/session", f"{API}/settings", "/health"]
 
 
@@ -434,3 +437,75 @@ def test_a_picture_that_starts_after_its_session_ended_stops_at_once(service, se
 
     parts, registry = asyncio.run(asyncio.wait_for(collect(), 2))
     assert parts == [] and registry == {}                   # no frames sent, and nothing left registered
+
+
+# --- mode settings -------------------------------------------------------------------------------------------
+def test_mode_settings_can_be_read_and_changed(client):
+    _, headers = pair(client)
+    body = client.get(f"{API}/modes/settings", headers=headers).json()["settings"]
+    assert set(body) == {"mouse", "volume", "zoom", "media"}
+    assert body["mouse"]["values"]["sensitivity"] == 1.0
+    field = next(f for f in body["mouse"]["fields"] if f["name"] == "sensitivity")
+    assert (field["min"], field["max"], field["step"]) == (0.5, 2.0, 0.1)
+
+    changed = client.patch(f"{API}/modes/mouse/settings", headers=headers, json={"sensitivity": 1.5, "smoothing": 7})
+    assert changed.status_code == 200 and changed.json()["mode"] == "mouse"
+    assert changed.json()["values"]["sensitivity"] == 1.5 and changed.json()["values"]["smoothing"] == 7
+    again = client.get(f"{API}/modes/settings", headers=headers).json()["settings"]
+    assert again["mouse"]["values"]["sensitivity"] == 1.5 and again["volume"]["values"]["speed"] == 35
+
+
+@pytest.mark.parametrize("body", [{"sensitivity": 5}, {"sensitivity": "high"}, {"bogus": 1}, {"smoothing": 0},
+                                  {"scroll_speed": 99}, {"sensitivity": None, "smoothing": 99}])
+def test_bad_mode_settings_are_refused_with_the_usual_error_shape(client, body):
+    _, headers = pair(client)
+    reply = client.patch(f"{API}/modes/mouse/settings", headers=headers, json=body)
+    assert reply.status_code == 422 and error_code(reply) == "validation_error"
+    assert reply.json()["error"]["details"]
+    assert client.get(f"{API}/modes/settings", headers=headers).json()["settings"]["mouse"]["values"]["sensitivity"] == 1.0
+
+
+@pytest.mark.parametrize("raw", ["[1,2]", "5", "not json", "", "null"])
+def test_mode_settings_need_a_json_object(client, raw):
+    _, headers = pair(client)
+    reply = client.patch(f"{API}/modes/mouse/settings", headers={**headers, "Content-Type": "application/json"},
+                         content=raw)
+    assert reply.status_code == 422 and error_code(reply) == "validation_error"
+
+
+def test_mode_settings_for_unknown_modes_and_modes_without_settings(client):
+    _, headers = pair(client)
+    unknown = client.patch(f"{API}/modes/dance/settings", headers=headers, json={})
+    assert unknown.status_code == 404 and error_code(unknown) == "unknown_mode"
+    assert client.patch(f"{API}/modes/draw/settings", headers=headers, json={"x": 1}).status_code == 422
+    assert client.patch(f"{API}/modes/draw/settings", headers=headers, json={}).status_code == 200
+
+
+def test_other_websites_cannot_change_mode_settings(client):
+    _, headers = pair(client)
+    evil = client.patch(f"{API}/modes/mouse/settings", headers={**headers, "origin": "https://evil.example"},
+                        json={"sensitivity": 2.0})
+    assert evil.status_code == 403
+    assert client.get(f"{API}/modes/settings", headers=headers).json()["settings"]["mouse"]["values"]["sensitivity"] == 1.0
+
+
+def test_a_mode_that_cannot_work_here_is_refused_with_its_reason(world, system):
+    from fastapi.testclient import TestClient
+    from security import SessionStore
+    from server import ALLOWED_ORIGINS, create_app
+    from tracking_service import TrackingService
+    caps = {"mouse": (True, ""), "media": (True, ""), "volume": (False, "This mode only works on Windows."), "zoom": (False, "x")}
+    limited = type("Limited", (), {"capabilities": lambda self: caps, "__getattr__": lambda self, n: getattr(system, n)})()
+    service = TrackingService(system=limited, idle_grace=None)
+    sessions = SessionStore(allow_system_control=True, code=PAIRING_CODE)
+    with TestClient(create_app(service=service, sessions=sessions), base_url="http://127.0.0.1:8000",
+                    headers={"origin": ALLOWED_ORIGINS[0]}) as c:
+        _, headers = pair(c, system_control=True)
+        start(c, headers)
+        reply = c.post(f"{API}/modes/volume/activate", headers=headers)
+        assert reply.status_code == 503 and error_code(reply) == "mode_unavailable"
+        assert "Windows" in reply.json()["error"]["message"]
+        listing = {m["id"]: m for m in c.get(f"{API}/modes", headers=headers).json()["modes"]}
+        assert listing["volume"]["available"] is False and "Windows" in listing["volume"]["unavailable_reason"]
+        assert c.post(f"{API}/modes/mouse/activate", headers=headers).status_code == 200
+    service.shutdown()

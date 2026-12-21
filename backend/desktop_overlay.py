@@ -9,7 +9,7 @@ FONT = cv2.FONT_HERSHEY_SIMPLEX
 
 
 def draw_mouse_box(frame, mouse):
-    m = mouse.margin
+    m = int(mouse.margin)
     cv2.rectangle(frame, (m, m), (mouse.frame_w - m, mouse.frame_h - m), (255, 0, 255), 2)
 
 

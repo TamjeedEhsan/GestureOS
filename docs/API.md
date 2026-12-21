@@ -78,6 +78,8 @@ All need `Authorization: Bearer <token>` except `/health` and `POST /session`.
 | `POST /api/v1/engine/start` | Start tracking | 202 (started), 200 (already starting or running) |
 | `POST /api/v1/engine/stop` | Stop tracking, release the camera | 200 (also when already stopped) |
 | `GET /api/v1/modes` | Modes and which is active | 200 |
+| `GET /api/v1/modes/settings` | Settings of every mode: fields, limits, values | 200 |
+| `PATCH /api/v1/modes/{mode}/settings` | Change a mode's settings | 200 |
 | `POST /api/v1/modes/{mode}/activate` | Switch to a mode | 200 |
 | `POST /api/v1/modes/{mode}/deactivate` | Leave a mode, back to draw | 200 |
 | `GET /api/v1/settings` | Settings and their limits | 200 |
@@ -131,7 +133,18 @@ GET /api/v1/modes
    "requires_system_control":false,"available":true,"active":true},
   {"id":"mouse","name":"Mouse","description":"...","requires_system_control":true,"available":true,"active":false}, ...]}
 ```
-Modes: `draw`, `keyboard`, `mouse`, `volume`, `zoom`, `media`. `available` is false for system modes when the agent was started without `--allow-system-control`.
+Modes: `draw`, `keyboard`, `mouse`, `volume`, `zoom`, `media` (see `MODES.md` for the gestures). Each mode also has `notes` (a limit worth knowing), `gestures` (a list of `[hand shape, what it does]`), `has_settings`, and for `keyboard` while tracking runs, `layout` (every key as `[label, left, top, right, bottom]`, shares of the picture). `available` is false when the mode cannot work, and `unavailable_reason` says why: the agent was started without `--allow-system-control`, or the computer does not support it (for example volume and zoom outside Windows, or a missing `pyautogui` or `pycaw`). Activating such a mode answers `503 mode_unavailable` with the same reason.
+
+```
+GET /api/v1/modes/settings
+200 {"settings":{"mouse":{"fields":[{"name":"sensitivity","label":"Sensitivity","description":"...","unit":"",
+     "min":0.5,"max":2.0,"step":0.1,"default":1.0}, ...],"values":{"sensitivity":1.0,"smoothing":5, ...}}, ...}}
+
+PATCH /api/v1/modes/mouse/settings   {"sensitivity":1.5}
+200 {"mode":"mouse","values":{"sensitivity":1.5,"smoothing":5, ...}}
+422 {"error":{"code":"validation_error","message":"The settings are not valid.","details":[{"field":"sensitivity","problem":"..."}]}}
+```
+Only the listed fields are accepted, as numbers inside their limits; anything else is refused and nothing changes. Changes apply at once, also while the mode runs, and are kept until the agent restarts.
 
 ```
 POST /api/v1/modes/keyboard/activate
@@ -191,7 +204,7 @@ Messages from the page: `{"type": "...", "id": optional, "data": {...}}`. Only `
 | `connection_established` | Socket opened | `connection_id`, `protocol_version`, `auth_timeout_seconds` |
 | `connection_status` | After sign-in; and `state: "shutting_down"` when the agent stops | `state`, `connection_id`, `scopes` |
 | `engine_status` | On sign-in and whenever the state changes (starting, running, stopped, error) | same as `GET /engine` |
-| `mode_changed` | A mode was activated or deactivated | `mode`, `previous`, `armed`, and `reason` (only `"emergency_stop"` for now) |
+| `mode_changed` | A mode was activated or deactivated | `mode`, `previous`, `armed`, and `reason` (`"emergency_stop"` for the fist in a computer mode, `"exit_mode"` for the fist in keyboard mode) |
 | `hand_detected` | A hand appeared | `hand_id` |
 | `hand_lost` | The hand disappeared (also when tracking stops) | `hand_id` |
 | `hand_landmarks` | Every frame while a hand is visible | see below |
@@ -207,7 +220,7 @@ Messages from the page: `{"type": "...", "id": optional, "data": {...}}`. Only `
 ```
 - `landmarks`: 21 MediaPipe points as `[x, y]`, shares of the picture from 0 to 1 (already mirrored like the preview). The index fingertip is point 8.
 - `fingers`: `[thumb, index, middle, ring, pinky]`, 1 = up.
-- `state`: what the active mode reports (draw: `pose` and `pen`; volume: `level`, `locked`, `engaged`, `target`; zoom: `level`, `steps`, `locked`, `engaged`; media: `gesture`, `progress`, `message`; and so on). In the system modes (mouse, volume, zoom, media) it also has `settling` (seconds left of the 1.5 second delay) and `emergency_progress` (0 to 1, the 2 second fist), see "System control safety".
+- `state`: what the active mode reports (draw: `pose` and `pen`; volume: `level`, `locked`, `engaged`, `target`; zoom: `level`, `steps`, `locked`, `engaged`; media: `gesture`, `progress`, `message`; and so on). Mouse also reports `pinching`, `dragging`, `scrolling`, `action` (the last of `click`, `drag`, `drop`, `scroll`) and `box`; volume also `muted` (null when the computer cannot say) and `mute_progress`. Keyboard has `hover`, `text`, `pressed`, `flash` and `exit_progress` (0 to 1, the 1.5 second exit fist). In the system modes (mouse, volume, zoom, media) it also has `settling` (seconds left of the 1.5 second delay) and `emergency_progress` (0 to 1, the 2 second fist), see "System control safety".
 - `hand_id` is the position in the list. One hand is tracked for now; the format already allows two.
 
 ```json

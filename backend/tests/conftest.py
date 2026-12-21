@@ -15,9 +15,10 @@ POINTS[6], POINTS[8] = (0.5, 0.5), (0.5, 0.2)
 class FakeSystem:
     """Stands in for SystemControl and records what the controls asked it to do."""
 
-    def __init__(self, volume=0.5, screen=(1920, 1080), mouse=(100, 100)):
+    def __init__(self, volume=0.5, screen=(1920, 1080), mouse=(100, 100), muted=False):
         self.calls = []
         self.volume = volume
+        self.muted = muted
         self.screen = screen
         self.mouse = mouse
 
@@ -36,6 +37,22 @@ class FakeSystem:
 
     def press_key(self, name):
         self.calls.append(("key", name))
+
+    def mouse_down(self):
+        self.calls.append(("mouse_down",))
+
+    def mouse_up(self):
+        self.calls.append(("mouse_up",))
+
+    def scroll(self, lines):
+        self.calls.append(("scroll", lines))
+
+    def get_mute(self):
+        return self.muted
+
+    def set_mute(self, muted):
+        self.calls.append(("mute", muted))
+        self.muted = muted
 
     def get_volume(self):
         return self.volume

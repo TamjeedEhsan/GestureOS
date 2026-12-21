@@ -167,6 +167,9 @@ def test_an_engine_crash_in_process_is_reported_and_cleaned_up(world):
                 raise RuntimeError("engine crashed")
             return {"mode": "draw", "armed": False, "hands": [], "fingers": [], "state": {}, "events": []}
 
+        def apply_settings(self, settings):
+            pass
+
         def close(self):
             closed.append(True)
 
@@ -489,3 +492,125 @@ def test_reconnecting_within_the_grace_time_keeps_tracking(world):
         assert service.status()["state"] == "running"
     finally:
         service.shutdown()
+
+
+# --- Phase 6: mode descriptions, capabilities, settings, keyboard exit ---------------------------------------
+def test_every_mode_describes_its_gestures_notes_and_settings(service):
+    by_id = {m["id"]: m for m in service.modes()["modes"]}
+    for mode in by_id.values():
+        assert mode["gestures"] and all(len(pair) == 2 and all(pair) for pair in mode["gestures"])
+        assert set(mode) >= {"notes", "available", "unavailable_reason", "has_settings"}
+    assert by_id["mouse"]["has_settings"] and not by_id["draw"]["has_settings"] and not by_id["keyboard"]["has_settings"]
+    assert any(action == "Drag" for _, action in by_id["mouse"]["gestures"])
+    assert any(action == "Scroll" for _, action in by_id["mouse"]["gestures"])
+    assert any(action == "Mute or unmute" for _, action in by_id["volume"]["gestures"])
+    assert "GestureOS only" in by_id["keyboard"]["notes"]
+    assert "layout" not in by_id["keyboard"]                                  # nothing to lay out until it runs
+
+
+def test_the_keyboard_layout_is_sent_while_tracking_runs(service, world):
+    running(service)
+    keyboard = next(m for m in service.modes()["modes"] if m["id"] == "keyboard")
+    assert len(keyboard["layout"]) == 28 and all(len(key) == 5 for key in keyboard["layout"])
+    assert all(0 <= v <= 1 for key in keyboard["layout"] for v in key[1:])
+
+
+class LimitedSystem:
+    """A computer where only some modes work."""
+
+    def __init__(self, system, caps):
+        self._system, self._caps = system, caps
+
+    def capabilities(self):
+        return self._caps
+
+    def __getattr__(self, name):
+        return getattr(self._system, name)
+
+
+def test_modes_that_do_not_work_on_this_computer_say_why_and_cannot_be_started(world, system):
+    caps = {"mouse": (True, ""), "media": (True, ""), "volume": (False, "This mode only works on Windows."),
+            "zoom": (False, "This mode only works on Windows.")}
+    service = TrackingService(system=LimitedSystem(system, caps), idle_grace=None)
+    try:
+        by_id = {m["id"]: m for m in service.modes()["modes"]}
+        assert by_id["volume"]["available"] is False and "Windows" in by_id["volume"]["unavailable_reason"]
+        assert by_id["mouse"]["available"] is True and by_id["mouse"]["unavailable_reason"] == ""
+        running(service)
+        with pytest.raises(ServiceError) as caught:
+            service.activate_mode("volume", allow_system=True)
+        assert caught.value.code == "mode_unavailable" and "Windows" in caught.value.text
+        assert service.status()["mode"] == "draw" and service.status()["armed"] is False
+        assert service.activate_mode("mouse", allow_system=True) is True
+    finally:
+        service.shutdown()
+
+
+def test_the_agent_without_system_control_says_so_for_every_computer_mode(world):
+    service = TrackingService(idle_grace=None)
+    try:
+        for mode in service.modes()["modes"]:
+            if mode["requires_system_control"]:
+                assert mode["available"] is False and "--allow-system-control" in mode["unavailable_reason"]
+    finally:
+        service.shutdown()
+
+
+def test_mode_settings_list_the_fields_and_current_values(service):
+    settings = service.mode_settings()
+    assert set(settings) == {"mouse", "volume", "zoom", "media"}
+    assert settings["mouse"]["values"]["sensitivity"] == 1.0
+    assert {f["name"] for f in settings["mouse"]["fields"]} == set(settings["mouse"]["values"])
+
+
+def test_settings_changed_while_stopped_are_kept_and_given_to_the_next_engine(service, world):
+    assert service.update_mode_settings("mouse", {"sensitivity": 1.7, "smoothing": 9}) == {
+        "sensitivity": 1.7, "smoothing": 9, "scroll_speed": 5, "click_cooldown": 0.4, "drag_hold": 0.5}
+    running(service)
+    assert service._engine.controls["mouse"].sensitivity == 1.7
+    service.stop()
+    running(service)                                                          # a new engine, the same settings
+    assert service._engine.controls["mouse"].smoothing == 9
+
+
+def test_settings_changed_while_running_reach_the_live_control(service, world):
+    running(service)
+    service.update_mode_settings("volume", {"speed": 80})
+    assert service._engine.controls["volume"].max_rate == 0.8
+    assert service.mode_settings()["volume"]["values"] == {"speed": 80}
+
+
+@pytest.mark.parametrize("mode,changes", [("mouse", {"sensitivity": 9}), ("mouse", {"nope": 1}), ("draw", {"x": 1})])
+def test_bad_settings_are_refused_and_nothing_changes(service, mode, changes):
+    before = service.mode_settings()
+    with pytest.raises(ServiceError) as caught:
+        service.update_mode_settings(mode, changes)
+    assert caught.value.code == "invalid_request"
+    assert service.mode_settings() == before
+    with pytest.raises(UnknownMode):
+        service.update_mode_settings("dance", {})
+
+
+def test_a_fist_held_in_keyboard_mode_leaves_it_and_tells_the_pages(service, world, monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(tracking_service.time, "monotonic", lambda: clock[0])
+    listener = Listener(service)
+    running(service)
+    service.activate_mode("keyboard")
+    world["fingers"] = [0, 0, 0, 0, 0]
+    assert wait_for(lambda: listener.of("hand_detected"))
+    time.sleep(0.15)
+    clock[0] += 1.6
+    assert wait_for(lambda: service.status()["mode"] == "draw")
+    changed = [m["data"] for m in listener.of("mode_changed") if m["data"]["mode"] == "draw"]
+    assert changed == [{"mode": "draw", "previous": "keyboard", "armed": False, "reason": "exit_mode"}]
+    assert service.status()["state"] == "running"
+
+
+def test_only_one_mode_is_ever_active_in_the_service(service, world, system):
+    running(service)
+    for mode in ("mouse", "volume", "keyboard", "zoom", "media", "mouse", "draw"):
+        service.activate_mode(mode, allow_system=True)
+        listing = service.modes()["modes"]
+        assert [m["id"] for m in listing if m["active"]] == [mode]
+        assert service.status()["mode"] == mode

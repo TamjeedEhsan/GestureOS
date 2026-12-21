@@ -21,16 +21,18 @@ from fastapi import APIRouter, Depends, FastAPI, Request, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.websockets import WebSocketDisconnect
 
+import mode_settings
+from engine import MODES
 from event_hub import AsyncSubscription
 from protocol import (API_VERSION, SETTING_LIMITS, ProtocolError, SettingsUpdate, encode,
                       error_message, message, now_ms, parse_client_message, AuthData)
 from security import (InvalidPairingCode, PairingError, PairingLocked, SessionStore, SystemControlNotAllowed)
-from tracking_service import ServiceError, TrackingService
+from tracking_service import ServiceError, TrackingService, UnknownMode
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +58,7 @@ STATUS_BY_CODE = {
     "system_control_not_authorized": 403,
     "shutting_down": 503,
     "mode_unavailable": 503,
+    "invalid_request": 422,
 }
 
 
@@ -257,6 +260,30 @@ def create_app(service=None, sessions=None, allowed_origins=ALLOWED_ORIGINS,
     def deactivate_mode(mode: str, session=Depends(bearer_session)):
         changed = service.deactivate_mode(mode)
         return {"changed": changed, "engine": service.status()}
+
+    @router.get("/modes/settings")
+    def get_mode_settings(session=Depends(bearer_session)):
+        return {"settings": service.mode_settings()}
+
+    @router.patch("/modes/{mode}/settings")
+    async def patch_mode_settings(mode: str, request: Request, session=Depends(bearer_session)):
+        """Change the settings of one mode. Only the fields listed in GET /modes/settings, and only
+        inside their limits, are accepted."""
+        if mode not in MODES:
+            raise UnknownMode(f"unknown mode: {mode!r}")
+        try:
+            body = await request.json()
+        except ValueError:
+            raise ApiError(422, "validation_error", "The body must be a JSON object.")
+        if not isinstance(body, dict):
+            raise ApiError(422, "validation_error", "The body must be a JSON object.")
+        try:
+            changes = mode_settings.request_model(mode)(**body).model_dump(exclude_none=True)
+        except ValidationError as exc:
+            details = [{"field": ".".join(str(p) for p in e["loc"]) or mode, "problem": e["msg"]}
+                       for e in exc.errors()]
+            return JSONResponse(error_body("validation_error", "The settings are not valid.", details), 422)
+        return {"mode": mode, "values": service.update_mode_settings(mode, changes)}
 
     # --- settings -----------------------------------------------------------------------------------
     @router.get("/settings")

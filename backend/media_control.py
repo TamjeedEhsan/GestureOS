@@ -1,3 +1,6 @@
+import mode_settings
+
+
 class MediaController:
     """Hold a hand shape for a moment to play/pause, skip, or go back."""
 
@@ -13,6 +16,11 @@ class MediaController:
         self.hold_time = hold_time
         self.cooldown = cooldown
         self.reset()
+
+    def configure(self, **values):
+        for name, value in mode_settings.validate("media", values).items():
+            if name == "hold_seconds":
+                self.hold_time = value
 
     def reset(self):
         self.current = None

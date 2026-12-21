@@ -16,6 +16,7 @@ import time
 
 import cv2
 
+import mode_settings
 from camera import Camera, CameraError
 from engine import MODES, SYSTEM_MODES, Engine
 from event_hub import EventHub
@@ -27,6 +28,23 @@ WIDTH, HEIGHT = 1280, 720
 DEVICE_WAIT_SECONDS = 5      # how long a new session waits for the old one to give the camera back
 STOP_WAIT_SECONDS = 3
 DEFAULT_MODE = "draw"
+
+# The hand shapes that control each mode, for the page and the docs (docs/MODES.md has the details).
+GESTURES = {
+    "draw": [["Index finger up", "Draw"], ["Fist held 0.7 s", "Undo"], ["Open palm held 0.7 s", "Redo"]],
+    "keyboard": [["Index finger over a key", "Choose the key"], ["Pinch", "Press the key"],
+                 ["Fist held 1.5 s", "Leave keyboard mode"]],
+    "mouse": [["Index finger", "Move the cursor"], ["Pinch and let go", "Click"],
+              ["Pinch and hold", "Drag"], ["Index and middle finger up, move up or down", "Scroll"],
+              ["Fist held 2 s", "Emergency stop"]],
+    "volume": [["Thumb and index apart or together", "Volume up or down"], ["Pinky up", "Lock the volume"],
+               ["Index, middle and ring finger up, held 0.8 s", "Mute or unmute"],
+               ["Fist held 2 s", "Emergency stop"]],
+    "zoom": [["Thumb and index apart or together", "Zoom in or out"], ["Pinky up", "Lock the zoom"],
+             ["Fist held 2 s", "Emergency stop"]],
+    "media": [["Open hand held", "Play or pause"], ["Index finger up held", "Next track"],
+              ["Index and middle finger up held", "Previous track"], ["Fist held 2 s", "Emergency stop"]],
+}
 MAX_HANDS = 1                # how many hands the engine tracks (hand_tracking.HandTracker uses one)
 
 
@@ -93,6 +111,8 @@ class TrackingService:
         self._stop = None
         self._engine = None
         self._settings = Settings()
+        self._mode_settings = mode_settings.all_defaults()     # kept while tracking is stopped
+        self._capabilities = None
         self._mode = DEFAULT_MODE
         self._armed = False
         self._frame_size = None
@@ -132,21 +152,66 @@ class TrackingService:
         with self._lock:
             return dataclasses.asdict(self._settings)
 
+    def _system_capabilities(self):
+        """{mode: (works, reason)} for the modes that act on the computer; asked once."""
+        if self._capabilities is None:
+            ask = getattr(self._system, "capabilities", None)
+            self._capabilities = ask() if callable(ask) else {}
+        return self._capabilities
+
     def modes(self):
-        from engine import MODE_INFO
+        from engine import MODE_INFO, MODE_NOTES
         with self._lock:
             active = self._mode
-        return {
-            "active": active,
-            "modes": [{
+            engine = self._engine if self._state == "running" else None
+        items = []
+        for mode in MODES:
+            system_mode = mode in SYSTEM_MODES
+            works, why = self._system_capabilities().get(mode, (True, "")) if system_mode else (True, "")
+            if system_mode and not self.system_control_available:
+                works, why = False, "The agent was started without --allow-system-control."
+            item = {
                 "id": mode,
                 "name": MODE_INFO[mode][0],
                 "description": MODE_INFO[mode][1],
-                "requires_system_control": mode in SYSTEM_MODES,
-                "available": mode not in SYSTEM_MODES or self.system_control_available,
+                "notes": MODE_NOTES.get(mode, ""),
+                "requires_system_control": system_mode,
+                "available": works,
+                "unavailable_reason": "" if works else why,
                 "active": mode == active,
-            } for mode in MODES],
-        }
+                "gestures": GESTURES[mode],
+                "has_settings": bool(mode_settings.MODE_SETTINGS[mode]),
+            }
+            if mode == "keyboard" and engine is not None:
+                item["layout"] = engine.controls["keyboard"].layout()
+            items.append(item)
+        return {"active": active, "modes": items}
+
+    def mode_settings(self):
+        """Every mode's settings: the fields the page can show, and what they are set to now."""
+        with self._lock:
+            values = {mode: dict(v) for mode, v in self._mode_settings.items()}
+        return {mode: {"fields": mode_settings.describe(mode), "values": values[mode]}
+                for mode in MODES if mode_settings.MODE_SETTINGS[mode]}
+
+    def update_mode_settings(self, mode, changes):
+        """Change the settings of one mode (the values were checked by the web layer, and are checked
+        again). Takes effect at once if tracking runs. Returns that mode's settings."""
+        if mode not in MODES:
+            raise UnknownMode(f"unknown mode: {mode!r}")
+        try:
+            clean = mode_settings.validate(mode, changes)
+        except ValueError as exc:
+            raise ServiceError(str(exc), "invalid_request") from exc
+        with self._lock:
+            engine = self._engine if self._state == "running" else None
+        if engine is not None:
+            with self._engine_lock:
+                if self._engine is engine:
+                    engine.configure(mode, clean)
+        with self._lock:
+            self._mode_settings[mode].update(clean)
+            return dict(self._mode_settings[mode])
 
     # --- start and stop --------------------------------------------------------------------------
     def start(self):
@@ -211,6 +276,10 @@ class TrackingService:
         if system_mode and self._system is None:
             raise SystemControlDisabled("This agent was started without system control. "
                                         "Start it with --allow-system-control to use this mode.")
+        if system_mode:
+            works, why = self._system_capabilities().get(mode, (True, ""))
+            if not works:
+                raise ServiceError(f"The {mode} mode does not work on this computer. {why}".strip(), "mode_unavailable")
         if system_mode and not allow_system:
             raise SystemControlNotAuthorized("This mode controls the computer and needs a session "
                                              "that was paired with system control.")
@@ -314,14 +383,15 @@ class TrackingService:
     def _publish_status(self):
         self._publish("engine_status", self.status())
 
-    def _emergency_stopped(self):
-        """The engine saw the emergency fist and has already gone back to draw mode with the controls off.
-        Bring the service's own record in line and tell every page, with the reason."""
+    def _left_mode_by_fist(self, reason):
+        """The engine saw a fist held (the emergency stop in the computer modes, the exit in keyboard
+        mode) and has already gone back to draw mode with the controls off. Bring the service's own
+        record in line and tell every page, with the reason."""
         with self._lock:
             previous = self._mode
             self._mode, self._armed = DEFAULT_MODE, False
             self._publish("mode_changed", {"mode": DEFAULT_MODE, "previous": previous, "armed": False,
-                                           "reason": "emergency_stop"})
+                                           "reason": reason})
 
     # --- the camera thread ----------------------------------------------------------------------------
     def _run(self, stop, camera_index):
@@ -346,14 +416,17 @@ class TrackingService:
                 height, width = frame.shape[:2]
                 if engine is None:
                     engine = self._engine_factory(width, height, self._system)
+                    with self._lock:
+                        engine.apply_settings(self._mode_settings)
                     if not self._mark_running(stop, engine, (width, height)):
                         return
                 with self._engine_lock:
                     result = engine.process(frame, time.monotonic())
 
-                if "emergency_stop" in result["events"]:
-                    result["events"] = [e for e in result["events"] if e != "emergency_stop"]
-                    self._emergency_stopped()
+                for reason in ("emergency_stop", "exit_mode"):
+                    if reason in result["events"]:
+                        result["events"] = [e for e in result["events"] if e != reason]
+                        self._left_mode_by_fist(reason)
                 events, hands = translator.translate(result, (width, height))
                 self.events.publish([encode(m) for m in events], encode(hands) if hands else None)
                 self._hand_present = bool(result["hands"])

@@ -1,5 +1,7 @@
 import numpy as np
 
+import mode_settings
+
 
 class ZoomController:
     """The distance between thumb and index sets the screen zoom. Pinky up locks it.
@@ -21,6 +23,16 @@ class ZoomController:
         self.min_ratio, self.max_ratio = min_ratio, max_ratio
         self.max_zoom = max_zoom
         self._reset_hold()
+
+    def configure(self, **values):
+        for name, value in mode_settings.validate("zoom", values).items():
+            if name == "max_zoom":
+                self.max_zoom = float(value)
+                if self.steps > value:                      # already zoomed more than the new limit
+                    self.steps = int(value)
+                    self.level = min(self.level, float(value))
+                    if self.system is not None:
+                        self.system.set_zoom(self.steps)
 
     def _reset_hold(self):
         self.engaged = False
