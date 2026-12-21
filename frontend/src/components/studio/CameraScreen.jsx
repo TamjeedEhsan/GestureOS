@@ -7,6 +7,7 @@ import './CameraScreen.css'
 
 // The big screen in the middle of the Studio. Three layers sit on top of each other:
 //   1. the camera picture, a plain <img> that the browser fills from the agent's preview stream
+//      (crossOrigin makes the browser send our Origin, which the agent requires; the address holds a one-use ticket)
 //   2. the hand skeleton, painted from the landmarks the agent sends
 //   3. your drawing
 // The picture and the landmarks arrive separately, and neither goes through React state.
@@ -71,16 +72,21 @@ function CameraScreen({ agent, drawing, tool, onCommand, notice }) {
     }
   }, [on, drawing])
 
-  // If the picture stops arriving while the camera is on, ask for it again after a moment.
-  const [retries, setRetries] = useState(0)
+  // If the picture stops arriving while the camera is on, ask for a new ticket after a moment (a ticket
+  // works once, so the old address cannot be tried again). A new ticket gives a new address.
+  const { refreshPreview, previewError } = agent
+  const src = previewUrl
   const [failedSrc, setFailedSrc] = useState('')
-  const src = previewUrl ? `${previewUrl}&retry=${retries}` : ''
-  const previewFailed = Boolean(src) && failedSrc === src
+  const previewFailed = previewError || (Boolean(src) && failedSrc === src)
+  const [attempt, setAttempt] = useState(0) // makes the effect run again if the new ticket fails too
   useEffect(() => {
-    if (!failedSrc) return undefined
-    const timer = setTimeout(() => setRetries((n) => n + 1), 1500)
+    if (!previewFailed || !running) return undefined
+    const timer = setTimeout(() => {
+      refreshPreview()
+      setAttempt((n) => n + 1)
+    }, 1500)
     return () => clearTimeout(timer)
-  }, [failedSrc])
+  }, [previewFailed, running, refreshPreview, src, attempt])
 
   return (
     <div className={`camera-screen ${running ? '' : 'camera-screen--idle'}`}>
@@ -90,6 +96,8 @@ function CameraScreen({ agent, drawing, tool, onCommand, notice }) {
           src={src}
           className="camera-screen__video"
           alt="Live webcam view"
+          crossOrigin="anonymous"
+          referrerPolicy="no-referrer"
           draggable={false}
           onError={() => setFailedSrc(src)}
         />

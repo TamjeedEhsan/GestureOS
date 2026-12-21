@@ -33,6 +33,7 @@ export function useAgent({ enabled = true } = {}) {
     startTracking: agent.startTracking,
     stopTracking: agent.stopTracking,
     disconnect: agent.disconnect,
+    refreshPreview: agent.refreshPreview,
     connect: agent.connect,
     retryNow: agent.retryNow,
     on: agent.on,

@@ -85,17 +85,27 @@ function fakeAgent() {
       },
     })
     if (path === '/health') return reply(200, { status: 'ok', service: 'gestureos-agent', api_version: agent.apiVersion })
+    if (path === '/api/v1/session' && options.method === 'DELETE') {
+      if (agent.deleteFails) throw new TypeError('Failed to fetch')
+      agent.sessionOk = false
+      return reply(204, undefined)
+    }
     if (path === '/api/v1/session') {
       if (agent.codeStatus) {
         return reply(agent.codeStatus, { error: { code: 'x', message: 'no' } }, agent.codeStatus === 429 ? { 'retry-after': '42' } : {})
       }
-      return reply(201, { session: { token: 'TOKEN', preview_key: 'KEY', scopes: ['basic'] } })
+      return reply(201, { session: { token: 'TOKEN', scopes: ['basic'] } })
     }
     if (!agent.sessionOk) return reply(401, { error: { code: 'unauthorized', message: 'Missing or invalid session token.' } })
     if (path === '/api/v1/engine/start') {
       if (agent.startError) return reply(409, { error: { code: 'engine_stopping', message: 'Tracking is still stopping.' } })
       agent.engine = 'starting'
       return reply(202, { changed: true, engine: engineBody() })
+    }
+    if (path === '/api/v1/preview/ticket') {
+      if (agent.ticketStatus) return reply(agent.ticketStatus, { error: { code: 'x', message: 'no' } })
+      agent.tickets = (agent.tickets ?? 0) + 1
+      return reply(200, { ticket: `T${agent.tickets}`, expires_in: 30 })
     }
     if (path === '/api/v1/engine/stop') {
       agent.engine = 'stopped'
@@ -131,7 +141,7 @@ function setup({ session } = {}) {
   return { agent, timers, store, connection, changes, socket, snapshot, signIn }
 }
 
-const SESSION = { token: 'TOKEN', previewKey: 'KEY' }
+const SESSION = { token: 'TOKEN' }
 const landmarks = (extra = {}) => ({
   hands: [{ hand_id: 0, landmarks: Array.from({ length: 21 }, () => [0.5, 0.5]), fingers: [0, 1, 0, 0, 0] }],
   mode: 'draw',
@@ -252,7 +262,11 @@ describe('tracking', () => {
 
     t.socket().say('engine_status', { state: 'running', mode: 'draw', error: null, hand_present: false })
     assert.equal(t.snapshot().engine.state, 'running')
-    assert.match(t.snapshot().previewUrl, /^http:\/\/127\.0\.0\.1:8000\/api\/v1\/preview\?key=KEY&run=1$/)
+    await settle()
+    assert.equal(t.snapshot().previewUrl, 'http://127.0.0.1:8000/api/v1/preview?ticket=T1')
+    const ticket = t.agent.calls.find((c) => c.path === '/api/v1/preview/ticket')
+    assert.equal(ticket.method, 'POST')
+    assert.equal(ticket.headers.Authorization, 'Bearer TOKEN')
 
     await t.connection.stopTracking()
     assert.equal(t.snapshot().engine.state, 'stopped')
@@ -509,26 +523,148 @@ describe('losing the connection', () => {
   })
 })
 
+
+async function runningCamera() {
+  const t = setup({ session: SESSION })
+  t.connection.connect()
+  await settle()
+  await t.signIn()
+  await t.connection.startTracking()
+  t.socket().say('engine_status', { state: 'running', mode: 'draw', error: null, hand_present: false })
+  await settle()
+  return t
+}
+
+describe('camera picture tickets', () => {
+  it('the picture address holds a ticket, never the session token', async () => {
+    const t = await runningCamera()
+    const url = t.snapshot().previewUrl
+    assert.match(url, /\?ticket=T1$/)
+    assert.equal(url.includes('TOKEN'), false)
+    assert.equal(url.includes('key='), false)
+  })
+
+  it('refreshPreview gets a new ticket, so the address changes and the picture reloads', async () => {
+    const t = await runningCamera()
+    await t.connection.refreshPreview()
+    assert.match(t.snapshot().previewUrl, /ticket=T2$/)
+  })
+
+  it('every time the camera comes on it asks for its own ticket', async () => {
+    const t = await runningCamera()
+    await t.connection.stopTracking()
+    assert.equal(t.snapshot().previewUrl, '')
+    t.socket().say('engine_status', { state: 'stopped', mode: 'draw', error: null, hand_present: false })
+    t.socket().say('engine_status', { state: 'running', mode: 'draw', error: null, hand_present: false })
+    await settle()
+    assert.match(t.snapshot().previewUrl, /ticket=T2$/)
+  })
+
+  it('does not ask while the camera is off or two asks at once', async () => {
+    const t = setup({ session: SESSION })
+    t.connection.connect()
+    await settle()
+    await t.signIn()
+    await t.connection.refreshPreview()
+    assert.equal(t.agent.tickets ?? 0, 0)
+    t.socket().say('engine_status', { state: 'running', mode: 'draw', error: null, hand_present: false })
+    await Promise.all([t.connection.refreshPreview(), t.connection.refreshPreview()])
+    await settle()
+    assert.equal(t.agent.tickets, 1)
+  })
+
+  it('reports a failed ticket request and recovers on the next try', async () => {
+    const t = setup({ session: SESSION })
+    t.agent.ticketStatus = 500
+    t.connection.connect()
+    await settle()
+    await t.signIn()
+    t.socket().say('engine_status', { state: 'running', mode: 'draw', error: null, hand_present: false })
+    await settle()
+    assert.equal(t.snapshot().previewUrl, '')
+    assert.equal(t.snapshot().previewError, true)
+    t.agent.ticketStatus = 0
+    await t.connection.refreshPreview()
+    assert.equal(t.snapshot().previewError, false)
+    assert.match(t.snapshot().previewUrl, /ticket=T1$/)
+  })
+
+  it('a refused ticket (401) means the pairing ended', async () => {
+    const t = await runningCamera()
+    t.agent.ticketStatus = 401
+    await t.connection.refreshPreview()
+    assert.equal(t.snapshot().connection, 'unpaired')
+    assert.equal(t.snapshot().previewUrl, '')
+  })
+
+  it('a used ticket is never offered again when the camera restarts', async () => {
+    const t = await runningCamera()
+    t.socket().say('engine_status', { state: 'stopped', mode: 'draw', error: null, hand_present: false })
+    t.socket().say('engine_status', { state: 'running', mode: 'draw', error: null, hand_present: false })
+    assert.equal(t.snapshot().previewUrl, '') // nothing until the new ticket arrives
+    await settle()
+    assert.match(t.snapshot().previewUrl, /ticket=T2$/)
+  })
+
+  it('an old ticket does not outlive the camera', async () => {
+    const t = await runningCamera()
+    t.socket().say('engine_status', { state: 'stopped', mode: 'draw', error: null, hand_present: false })
+    assert.equal(t.snapshot().previewUrl, '')
+  })
+})
+
 describe('leaving', () => {
-  it('disconnect switches the camera off, closes the socket and does not reconnect', async () => {
+  it('disconnect switches the camera off, ends the session, closes the socket and asks for pairing again', async () => {
     const t = setup({ session: SESSION })
     t.connection.connect()
     await settle()
     await t.signIn()
     await t.connection.startTracking()
     t.socket().say('engine_status', { state: 'running', hand_present: false })
+    await settle()
+    assert.ok(t.snapshot().previewUrl)
     const socket = t.socket()
     await t.connection.disconnect()
-    assert.equal(t.snapshot().connection, 'disconnected')
+    assert.equal(t.snapshot().connection, 'unpaired')
+    assert.match(t.snapshot().notice, /pairing code/)
     assert.equal(t.snapshot().engine, null)
+    assert.equal(t.snapshot().previewUrl, '')
     assert.ok(t.agent.calls.some((c) => c.path === '/api/v1/engine/stop'))
+    assert.ok(t.agent.calls.some((c) => c.path === '/api/v1/session' && c.method === 'DELETE' && c.headers.Authorization === 'Bearer TOKEN'))
     assert.equal(socket.closed, true)
+    assert.equal(t.store.has('gestureos.session'), false) // forgotten: a reload must not sign in again
     await t.timers.advance(20000)
-    assert.equal(FakeSocket.all.length, 1)
+    assert.equal(FakeSocket.all.length, 1) // no reconnect
 
-    t.connection.connect() // the person presses Connect
+    // pairing is needed again, and then everything works as before
+    await t.connection.pair('ABCD-2345')
     await settle()
     assert.equal(FakeSocket.all.length, 2)
+    await t.signIn()
+    assert.equal(t.snapshot().connection, 'connected')
+
+    // and a lost connection after that is retried as usual
+    t.socket().drop(1006)
+    assert.equal(t.snapshot().connection, 'reconnecting')
+    await t.timers.advance(1000)
+    assert.ok(FakeSocket.all.length >= 3)
+  })
+
+  it('disconnect drops the picture before it waits for the agent', async () => {
+    const t = await runningCamera()
+    assert.ok(t.snapshot().previewUrl)
+    const pending = t.connection.disconnect()
+    assert.equal(t.snapshot().previewUrl, '')
+    await pending
+  })
+
+  it('disconnect still forgets the session when the agent cannot be reached, and says so', async () => {
+    const t = await runningCamera()
+    t.agent.deleteFails = true
+    await t.connection.disconnect()
+    assert.equal(t.snapshot().connection, 'unpaired')
+    assert.equal(t.store.has('gestureos.session'), false)
+    assert.match(t.snapshot().notice, /could not be reached/)
   })
 
   it('release (leaving the page) stops a running camera even as the page closes', async () => {

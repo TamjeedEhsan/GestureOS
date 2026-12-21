@@ -18,7 +18,8 @@
 //   action       'starting' | 'stopping' while a request is on its way, else ''
 //   actionError  why the last start or stop failed, or ''
 //   handPresent  whether a hand is visible
-//   previewUrl   the address of the camera picture, or '' while the camera is off
+//   previewUrl   the address of the camera picture (it holds a one-use ticket), or '' while there is none
+//   previewError true when asking for a picture ticket failed; refreshPreview() tries again
 
 export const AGENT_HTTP = 'http://127.0.0.1:8000'
 export const AGENT_WS = 'ws://127.0.0.1:8000/api/v1/ws'
@@ -49,6 +50,7 @@ const INITIAL = {
   actionError: '',
   handPresent: false,
   previewUrl: '',
+  previewError: false, // asking for a camera-picture ticket failed
 }
 
 const isNumber = (value) => typeof value === 'number' && Number.isFinite(value)
@@ -120,15 +122,15 @@ export function createAgentConnection({
   let authRefused = false
   let invalidCount = 0
   let engineVersion = 0 // goes up with every engine_status that arrives over the WebSocket
-  let previewRun = 0 // a new number each time the camera comes on, so the picture reloads
+  let previewTicket = '' // a one-use ticket for the camera picture: it opens one picture, once
+  let previewAsking = false
 
   // --- state ---------------------------------------------------------------------------------------
   function set(patch) {
     state = { ...state, ...patch }
     const running = state.engine?.state === 'running' && Boolean(session)
-    state.previewUrl = running
-      ? `${http}${API}/preview?key=${encodeURIComponent(session.previewKey)}&run=${previewRun}`
-      : ''
+    state.previewUrl =
+      running && previewTicket ? `${http}${API}/preview?ticket=${encodeURIComponent(previewTicket)}` : ''
     listeners.forEach((listener) => listener())
   }
 
@@ -144,17 +146,41 @@ export function createAgentConnection({
 
   function setEngine(engine) {
     const before = state.engine?.state
-    if (engine.state === 'running' && before !== 'running') previewRun += 1
     const patch = { engine }
-    if (engine.state !== 'running') patch.handPresent = false
-    else if (typeof engine.hand_present === 'boolean') patch.handPresent = engine.hand_present
+    if (engine.state !== 'running') {
+      patch.handPresent = false
+      patch.previewError = false
+      previewTicket = ''
+    } else if (typeof engine.hand_present === 'boolean') patch.handPresent = engine.hand_present
     set(patch)
+    if (engine.state === 'running' && before !== 'running') refreshPreview()
     if (before === 'running' && engine.state !== 'running') emit('reset')
+  }
+
+  // Asks for a new picture ticket. The picture address is built from it, so a new ticket reloads the
+  // picture. A ticket works once and only for a few seconds: ask again whenever the picture has to restart.
+  async function refreshPreview() {
+    if (!session || state.engine?.state !== 'running' || previewAsking) return
+    const mine = generation
+    previewAsking = true
+    try {
+      const data = await request('POST', '/preview/ticket')
+      if (mine !== generation || state.engine?.state !== 'running') return
+      previewTicket = data.ticket
+      set({ previewError: false })
+    } catch (error) {
+      if (mine !== generation) return
+      if (error.status === 401) sessionEnded('Your pairing ended. Enter the pairing code again.')
+      else set({ previewError: true })
+    } finally {
+      previewAsking = false
+    }
   }
 
   function loseEngine() {
     const wasRunning = state.engine?.state === 'running'
-    set({ engine: null, handPresent: false, action: '' })
+    previewTicket = ''
+    set({ engine: null, handPresent: false, action: '', previewError: false })
     if (wasRunning) emit('reset')
   }
 
@@ -162,7 +188,7 @@ export function createAgentConnection({
   function readSession() {
     try {
       const saved = JSON.parse(storage?.getItem(SESSION_KEY) ?? 'null')
-      return saved?.token && saved?.previewKey ? saved : null
+      return saved?.token ? { token: saved.token } : null
     } catch {
       return null
     }
@@ -424,7 +450,7 @@ export function createAgentConnection({
     try {
       const data = await request('POST', '/session', { body: { code: String(code).trim() } })
       if (mine !== generation) return
-      saveSession({ token: data.session.token, previewKey: data.session.preview_key })
+      saveSession({ token: data.session.token })
       wasConnected = false
       set({ pairing: false, notice: '' })
       openSocket()
@@ -481,23 +507,35 @@ export function createAgentConnection({
     return control('/engine/stop', 'stopping')
   }
 
-  // The person chose to disconnect: switch the camera off, close, and do not reconnect.
+  // The person chose to disconnect: switch the camera off, end the session on the agent (which closes
+  // its WebSocket and camera picture and cancels its tickets), forget it here, and ask for pairing again.
   async function disconnect() {
     generation += 1
     userClosed = true
     stopTimers()
     const running = ['starting', 'running'].includes(state.engine?.state)
-    const old = socket
-    set({ connection: 'disconnected', notice: '', action: running ? 'stopping' : '' })
-    if (running) {
-      try {
-        await request('POST', '/engine/stop')
-      } catch {
-        // the agent switches the camera off by itself once nobody is connected
-      }
+    previewTicket = '' // the picture goes away at once
+    set({ action: 'stopping', actionError: '' })
+    let ended = true
+    try {
+      if (running) await request('POST', '/engine/stop').catch(() => {})
+      await request('DELETE', '/session')
+    } catch (error) {
+      // 401 means the session is already gone, which is what we wanted
+      ended = error.status === 401
     }
-    if (socket === old) closeSocket()
+    closeSocket()
+    saveSession(null)
     loseEngine()
+    userClosed = false
+    wasConnected = false
+    set({
+      connection: 'unpaired',
+      pairingError: '',
+      notice: ended
+        ? 'Disconnected. Enter the pairing code to connect again.'
+        : 'Disconnected here, but the agent could not be reached to end the session. Restarting the agent ends it.',
+    })
   }
 
   // The page is going away (another page, or the tab closes): give the camera back.
@@ -509,6 +547,7 @@ export function createAgentConnection({
       request('POST', '/engine/stop', { keepalive: true }).catch(() => {})
     }
     closeSocket()
+    previewTicket = ''
     state = { ...INITIAL }
     emit('reset')
   }
@@ -521,6 +560,7 @@ export function createAgentConnection({
     stopTracking,
     disconnect,
     release,
+    refreshPreview,
     getSnapshot: () => state,
     subscribe(listener) {
       listeners.add(listener)
