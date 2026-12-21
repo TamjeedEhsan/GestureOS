@@ -29,7 +29,7 @@ DEVICE_WAIT_SECONDS = 5      # how long a new session waits for the old one to g
 STOP_WAIT_SECONDS = 3
 DEFAULT_MODE = "draw"
 
-# The hand shapes that control each mode, for the page and the docs (docs/MODES.md has the details).
+# The hand shapes that control each mode, for the page and the docs.
 GESTURES = {
     "draw": [["Index finger up", "Draw"], ["Fist held 0.7 s", "Undo"], ["Open palm held 0.7 s", "Redo"]],
     "keyboard": [["Index finger over a key", "Choose the key"], ["Pinch", "Press the key"],

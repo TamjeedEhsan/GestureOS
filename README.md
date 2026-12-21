@@ -20,8 +20,6 @@ the machine.
 | **Zoom** | Thumb and index apart or together. Pinky locks. Uses Windows Magnifier. | yes (Windows) |
 | **Media** | Open hand held: play/pause. Index up: next. Index and middle up: previous. | yes |
 
-Every gesture, every setting and every safety rule is listed in [docs/MODES.md](docs/MODES.md).
-
 **Emergency stop:** in any computer mode, hold a **fist for 2 seconds**. Controls switch off and you are back in Draw.
 `Esc` on the page, the **Stop** button, and `Ctrl+C` in the agent's terminal also stop everything.
 
@@ -113,9 +111,7 @@ GestureOS/
 │       ├── components/landing/  Landing page sections
 │       └── pages/               Landing and Studio
 └── docs/
-    ├── API.md                   The agent's REST and WebSocket contract
-    ├── MODES.md                 Gestures, settings and safety of every mode
-    └── DRAWING.md               How gestures become strokes, and how drawings are saved
+    └── API.md                   The agent's REST and WebSocket contract
 ```
 
 ## Development
@@ -167,5 +163,3 @@ Developed and tested with Python 3.11, FastAPI 0.168, Starlette 1.11, uvicorn 0.
 ## More documentation
 
 * [docs/API.md](docs/API.md): REST endpoints, WebSocket messages, errors, security rules
-* [docs/MODES.md](docs/MODES.md): modes, gestures, settings, safety
-* [docs/DRAWING.md](docs/DRAWING.md): drawing, undo and redo, saving

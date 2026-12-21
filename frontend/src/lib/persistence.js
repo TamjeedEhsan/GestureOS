@@ -1,6 +1,6 @@
 // Saving drawings on this computer. Nothing is sent anywhere.
 //
-// Two things use the same file format (documented in docs/DRAWING.md):
+// Two things use the same file format:
 //   - the autosave: the picture is kept in this browser's localStorage after every change,
 //     and comes back when you open the Studio again
 //   - project files: "Save project" downloads a .gestureos.json file, "Open project" reads one

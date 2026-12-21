@@ -1,5 +1,4 @@
-// How what the agent reports turns into drawing. This file is the whole mapping; the table
-// is in docs/DRAWING.md.
+// How what the agent reports turns into drawing. This file is the whole mapping.
 //
 //   drawing_event pen_down   -> start a stroke at the given point
 //   hand_landmarks           -> while the pen is down, add the index fingertip (point 8) to the stroke
