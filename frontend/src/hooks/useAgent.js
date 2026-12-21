@@ -11,7 +11,7 @@ import { createAgentConnection } from '../lib/agentConnection.js'
 // enabled: false keeps the page from connecting (and from switching on the camera) at all.
 //
 // Returns the state of the connection (see agentConnection.js) plus:
-//   pair(code), startTracking(), stopTracking(), disconnect(), connect(), retryNow(), on(type, handler)
+//   pair(code, { systemControl }), activateMode(id), returnToDraw(), saveModeSettings(mode, values), startTracking(), stopTracking(), disconnect(), connect(), retryNow(), on(type, handler)
 export function useAgent({ enabled = true } = {}) {
   const [agent] = useState(createAgentConnection)
   const state = useSyncExternalStore(agent.subscribe, agent.getSnapshot)
@@ -34,6 +34,9 @@ export function useAgent({ enabled = true } = {}) {
     stopTracking: agent.stopTracking,
     disconnect: agent.disconnect,
     refreshPreview: agent.refreshPreview,
+    activateMode: agent.activateMode,
+    returnToDraw: agent.returnToDraw,
+    saveModeSettings: agent.saveModeSettings,
     connect: agent.connect,
     retryNow: agent.retryNow,
     on: agent.on,

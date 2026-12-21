@@ -1,19 +1,8 @@
 import './Instructions.css'
 
 // Everything is data, so adding a key later means adding one line here.
-// soon: true marks a mode that is not built yet. It is shown dimmed and does nothing.
+// soon: true marks a key that is not built yet. It is shown dimmed and does nothing.
 const GROUPS = {
-  modes: {
-    title: 'Modes',
-    items: [
-      { key: 'D', name: 'Draw', hint: 'Index finger up to draw' },
-      { key: 'K', name: 'Keyboard', hint: 'Hover a key, pinch to type', soon: true },
-      { key: 'M', name: 'Mouse', hint: 'Index moves, pinch clicks', soon: true },
-      { key: 'V', name: 'Volume', hint: 'Pinch to set, pinky up to lock', soon: true },
-      { key: 'Z', name: 'Zoom', hint: 'Pinch to set, pinky up to lock', soon: true },
-      { key: 'P', name: 'Media', hint: 'Palm plays, index skips', soon: true },
-    ],
-  },
   canvas: {
     title: 'Canvas',
     items: [
@@ -31,7 +20,7 @@ const GROUPS = {
     items: [
       { key: 'Index', name: 'Draw', hint: 'Only your index finger up', wide: true },
       { key: 'Two', name: 'Pen up', hint: 'Index and middle finger up: move without drawing', wide: true },
-      { key: 'Fist', name: 'Undo', hint: 'Hold a fist for a moment', wide: true },
+      { key: 'Fist', name: 'Undo', hint: 'Hold a fist for a moment (in the other modes it is the emergency stop)', wide: true },
       { key: 'Palm', name: 'Redo', hint: 'Hold an open hand for a moment', wide: true },
     ],
   },

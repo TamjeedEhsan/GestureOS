@@ -5,6 +5,7 @@ import CameraScreen from '../components/studio/CameraScreen.jsx'
 import ColorPalette from '../components/studio/ColorPalette.jsx'
 import DrawingToolbar from '../components/studio/DrawingToolbar.jsx'
 import HandModeSwitch from '../components/studio/HandModeSwitch.jsx'
+import ModePanel from '../components/studio/ModePanel.jsx'
 import Instructions from '../components/studio/Instructions.jsx'
 import { useAgent } from '../hooks/useAgent.js'
 import { canUseTwoHands } from '../lib/capabilities.js'
@@ -157,6 +158,18 @@ function StudioPage() {
     return () => window.removeEventListener('keydown', handleKey)
   }, [runCommand])
 
+  // Esc is an emergency stop: whatever mode is running, go back to Draw. The agent also has its own
+  // fist stop, so this is a second way out.
+  const { activeMode, returnToDraw } = agent
+  useEffect(() => {
+    if (activeMode === 'draw') return undefined
+    function handleEscape(event) {
+      if (event.key === 'Escape') returnToDraw()
+    }
+    window.addEventListener('keydown', handleEscape)
+    return () => window.removeEventListener('keydown', handleEscape)
+  }, [activeMode, returnToDraw])
+
   // Keep the drawing in this browser, and write it out one last time when the page closes.
   useEffect(() => {
     const storage = safeStorage()
@@ -208,7 +221,6 @@ function StudioPage() {
 
       <div className="studio__layout">
         <aside className="studio__side studio__side--left">
-          <Instructions group="modes" />
           <Instructions group="gestures" />
         </aside>
 
@@ -217,6 +229,7 @@ function StudioPage() {
             <AgentStatusBar agent={agent} />
             <CameraScreen agent={agent} drawing={drawing} tool={tool} onCommand={runCommand} notice={notice} />
           </div>
+          <ModePanel agent={agent} />
           <DrawingToolbar
             drawing={drawing}
             tool={tool}

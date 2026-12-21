@@ -67,9 +67,22 @@ function fakeTimers() {
   return timers
 }
 
+const MODES = [
+  { id: 'draw', name: 'Draw', requires_system_control: false, available: true, unavailable_reason: '', gestures: [], has_settings: false },
+  { id: 'keyboard', name: 'Keyboard', requires_system_control: false, available: true, unavailable_reason: '', gestures: [], has_settings: false },
+  { id: 'mouse', name: 'Mouse', requires_system_control: true, available: true, unavailable_reason: '', gestures: [], has_settings: true },
+  { id: 'volume', name: 'Volume', requires_system_control: true, available: false, unavailable_reason: 'Only works on Windows.', gestures: [], has_settings: true },
+]
+const MODE_SETTINGS = {
+  mouse: {
+    fields: [{ name: 'sensitivity', label: 'Sensitivity', min: 0.5, max: 2, step: 0.1, default: 1, unit: '', description: '' }],
+    values: { sensitivity: 1 },
+  },
+}
+
 // A pretend agent. agent.up = false makes every request fail like a closed port.
 function fakeAgent() {
-  const agent = { up: true, apiVersion: 1, calls: [], engine: 'stopped', codeOk: true, sessionOk: true }
+  const agent = { up: true, apiVersion: 1, calls: [], engine: 'stopped', codeOk: true, sessionOk: true, mode: 'draw' }
   const engineBody = () => ({ state: agent.engine, mode: 'draw', error: null, hand_present: false })
   agent.fetch = async (url, options = {}) => {
     const path = url.replace(AGENT_HTTP, '')
@@ -94,13 +107,35 @@ function fakeAgent() {
       if (agent.codeStatus) {
         return reply(agent.codeStatus, { error: { code: 'x', message: 'no' } }, agent.codeStatus === 429 ? { 'retry-after': '42' } : {})
       }
-      return reply(201, { session: { token: 'TOKEN', scopes: ['basic'] } })
+      agent.sessionOk = true
+      agent.pairBody = JSON.parse(options.body)
+      if (agent.pairBody.system_control && agent.systemControlDisabled) {
+        return reply(403, { error: { code: 'system_control_disabled', message: 'off' } })
+      }
+      const scopes = agent.pairBody.system_control ? ['basic', 'system'] : ['basic']
+      return reply(201, { session: { token: 'TOKEN', scopes } })
     }
     if (!agent.sessionOk) return reply(401, { error: { code: 'unauthorized', message: 'Missing or invalid session token.' } })
     if (path === '/api/v1/engine/start') {
       if (agent.startError) return reply(409, { error: { code: 'engine_stopping', message: 'Tracking is still stopping.' } })
       agent.engine = 'starting'
       return reply(202, { changed: true, engine: engineBody() })
+    }
+    if (path === '/api/v1/modes' && (options.method ?? 'GET') === 'GET') {
+      return reply(200, { active: agent.mode, modes: MODES.map((m) => ({ ...m, active: m.id === agent.mode })) })
+    }
+    if (path === '/api/v1/modes/settings') return reply(200, { settings: structuredClone(MODE_SETTINGS) })
+    let match = path.match(/^\/api\/v1\/modes\/([a-z]+)\/activate$/)
+    if (match) {
+      if (agent.modeError) return reply(agent.modeError.status, { error: agent.modeError.body })
+      agent.mode = match[1]
+      return reply(200, { changed: true, engine: { ...engineBody(), mode: agent.mode } })
+    }
+    match = path.match(/^\/api\/v1\/modes\/([a-z]+)\/settings$/)
+    if (match) {
+      if (agent.settingsError) return reply(422, { error: agent.settingsError })
+      agent.patches = [...(agent.patches ?? []), [match[1], JSON.parse(options.body)]]
+      return reply(200, { mode: match[1], values: { ...MODE_SETTINGS[match[1]].values, ...JSON.parse(options.body) } })
     }
     if (path === '/api/v1/preview/ticket') {
       if (agent.ticketStatus) return reply(agent.ticketStatus, { error: { code: 'x', message: 'no' } })
@@ -191,7 +226,8 @@ describe('pairing', () => {
     assert.equal(t.snapshot().connection, 'unpaired')
 
     await t.connection.pair(' abcd-2345 ')
-    assert.deepEqual(JSON.parse(t.store.get('gestureos.session')), SESSION)
+    assert.deepEqual(JSON.parse(t.store.get('gestureos.session')), { ...SESSION, systemControl: false })
+    assert.equal(t.agent.pairBody.system_control, false)
     assert.equal(t.snapshot().connection, 'connecting')
     t.socket().say('connection_established', { protocol_version: 1 })
     assert.deepEqual(t.socket().sent[0], { type: 'auth', data: { token: 'TOKEN' } })
@@ -709,4 +745,94 @@ describe('leaving', () => {
 
 beforeEach(() => {
   FakeSocket.all = []
+})
+
+describe('modes', () => {
+  async function connected(options) {
+    const t = setup()
+    t.agent.up = true
+    t.connection.connect()
+    await settle()
+    await t.connection.pair('ABCD-2345', options)
+    t.socket().say('connection_established', { protocol_version: 1 })
+    t.socket().say('connection_status', { state: 'authenticated' })
+    await settle()
+    return t
+  }
+
+  it('asks for system control only when the person opted in, and remembers the answer', async () => {
+    const t = await connected({ systemControl: true })
+    assert.equal(t.agent.pairBody.system_control, true)
+    assert.equal(t.snapshot().systemControl, true)
+  })
+
+  it('explains when the agent was started without system control', async () => {
+    const t = setup()
+    t.agent.systemControlDisabled = true
+    t.connection.connect()
+    await settle()
+    await t.connection.pair('ABCD-2345', { systemControl: true })
+    assert.match(t.snapshot().pairingError, /--allow-system-control/)
+    assert.equal(t.snapshot().connection, 'unpaired')
+  })
+
+  it('loads the modes and their settings once connected', async () => {
+    const t = await connected()
+    const snap = t.snapshot()
+    assert.deepEqual(snap.modes.map((m) => m.id), ['draw', 'keyboard', 'mouse', 'volume'])
+    assert.equal(snap.activeMode, 'draw')
+    assert.equal(snap.modeSettings.mouse.values.sensitivity, 1)
+  })
+
+  it('activates a mode from the agent list and refuses ids it was not given', async () => {
+    const t = await connected({ systemControl: true })
+    await t.connection.activateMode('mouse')
+    assert.equal(t.snapshot().activeMode, 'mouse')
+    const before = t.agent.calls.length
+    await t.connection.activateMode('rm -rf')
+    await t.connection.activateMode('../session')
+    assert.equal(t.agent.calls.length, before)
+  })
+
+  it('shows why a mode could not start', async () => {
+    const t = await connected({ systemControl: true })
+    t.agent.modeError = { status: 503, body: { code: 'mode_unavailable', message: 'Volume only works on Windows.' } }
+    await t.connection.activateMode('volume')
+    assert.equal(t.snapshot().modeError, 'Volume only works on Windows.')
+    assert.equal(t.snapshot().activeMode, 'draw')
+    assert.equal(t.snapshot().modeAction, '')
+  })
+
+  it('follows mode_changed from the agent and explains an emergency stop', async () => {
+    const t = await connected({ systemControl: true })
+    await t.connection.activateMode('mouse')
+    t.socket().say('mode_changed', { mode: 'draw', previous: 'mouse', armed: false, reason: 'emergency_stop' })
+    const snap = t.snapshot()
+    assert.equal(snap.activeMode, 'draw')
+    assert.match(snap.modeNotice, /Emergency stop/)
+    assert.equal(snap.modes.find((m) => m.id === 'mouse').active, false)
+  })
+
+  it('keeps the settings the agent answered with', async () => {
+    const t = await connected({ systemControl: true })
+    await t.connection.saveModeSettings('mouse', { sensitivity: 1.5 })
+    assert.deepEqual(t.agent.patches, [['mouse', { sensitivity: 1.5 }]])
+    assert.equal(t.snapshot().modeSettings.mouse.values.sensitivity, 1.5)
+  })
+
+  it('keeps the old settings and shows the problem when the agent refuses a change', async () => {
+    const t = await connected({ systemControl: true })
+    t.agent.settingsError = { code: 'validation_error', message: 'The settings are not valid.' }
+    const ok = await t.connection.saveModeSettings('mouse', { sensitivity: 9 })
+    assert.equal(ok, false)
+    assert.equal(t.snapshot().modeSettings.mouse.values.sensitivity, 1)
+    assert.equal(t.snapshot().modeError, 'The settings are not valid.')
+  })
+
+  it('forgets the modes when the session ends', async () => {
+    const t = await connected({ systemControl: true })
+    await t.connection.disconnect()
+    assert.equal(t.snapshot().modes, null)
+    assert.equal(t.snapshot().activeMode, 'draw')
+  })
 })

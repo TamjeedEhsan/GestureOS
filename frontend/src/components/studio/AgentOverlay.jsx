@@ -14,10 +14,11 @@ function Panel({ spinner = false, title, children }) {
 
 function PairingForm({ pairing, error, onPair }) {
   const [code, setCode] = useState('')
+  const [systemControl, setSystemControl] = useState(false)
 
   function submit(event) {
     event.preventDefault()
-    if (code.trim()) onPair(code)
+    if (code.trim()) onPair(code, { systemControl })
   }
 
   return (
@@ -42,6 +43,15 @@ function PairingForm({ pairing, error, onPair }) {
           {pairing ? 'Checking…' : 'Connect'}
         </Button>
       </div>
+      <label className="agent-overlay__check">
+        <input
+          type="checkbox"
+          checked={systemControl}
+          onChange={(event) => setSystemControl(event.target.checked)}
+        />
+        Allow GestureOS to control this computer (mouse, volume, zoom, media). Needs the agent started with
+        --allow-system-control.
+      </label>
       {error && (
         <p className="agent-overlay__error" role="alert">
           {error}

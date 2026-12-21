@@ -20,6 +20,13 @@
 //   handPresent  whether a hand is visible
 //   previewUrl   the address of the camera picture (it holds a one-use ticket), or '' while there is none
 //   previewError true when asking for a picture ticket failed; refreshPreview() tries again
+//   systemControl true when this pairing may control the computer (mouse, volume, zoom, media)
+//   modes        the modes the agent offers (see docs/API.md, GET /modes), or null until it has told us
+//   activeMode   the id of the mode that is active ('draw' when nothing else is)
+//   modeSettings what each mode can be set to: { mode: { fields: [...], values: {...} } }
+//   modeAction   the mode id (or 'settings:<id>') of a request on its way, else ''
+//   modeError    why the last mode request failed, or ''
+//   modeNotice   a sentence about a mode that ended by itself (the emergency fist), or ''
 
 export const AGENT_HTTP = 'http://127.0.0.1:8000'
 export const AGENT_WS = 'ws://127.0.0.1:8000/api/v1/ws'
@@ -51,6 +58,13 @@ const INITIAL = {
   handPresent: false,
   previewUrl: '',
   previewError: false, // asking for a camera-picture ticket failed
+  systemControl: false,
+  modes: null,
+  activeMode: 'draw',
+  modeSettings: {},
+  modeAction: '',
+  modeError: '',
+  modeNotice: '',
 }
 
 const isNumber = (value) => typeof value === 'number' && Number.isFinite(value)
@@ -75,6 +89,13 @@ const VALIDATORS = {
   connection_status: (d) => typeof d.state === 'string',
   connection_established: (d) => isNumber(d.protocol_version),
   error: (d) => typeof d.code === 'string',
+  mode_changed: (d) => typeof d.mode === 'string' && (d.reason === undefined || typeof d.reason === 'string'),
+}
+
+// What to tell the person when a mode ends by itself.
+const MODE_ENDED = {
+  emergency_stop: 'Emergency stop: the fist switched the controls off and returned to Draw.',
+  exit_mode: 'Left keyboard mode: the fist returned to Draw.',
 }
 
 // Returns the message, or null when it is not a valid message.
@@ -129,6 +150,7 @@ export function createAgentConnection({
   function set(patch) {
     state = { ...state, ...patch }
     const running = state.engine?.state === 'running' && Boolean(session)
+    state.systemControl = Boolean(session?.systemControl)
     state.previewUrl =
       running && previewTicket ? `${http}${API}/preview?ticket=${encodeURIComponent(previewTicket)}` : ''
     listeners.forEach((listener) => listener())
@@ -150,10 +172,14 @@ export function createAgentConnection({
     if (engine.state !== 'running') {
       patch.handPresent = false
       patch.previewError = false
+      patch.activeMode = 'draw' // the agent always returns to Draw when tracking stops
       previewTicket = ''
     } else if (typeof engine.hand_present === 'boolean') patch.handPresent = engine.hand_present
     set(patch)
-    if (engine.state === 'running' && before !== 'running') refreshPreview()
+    if (engine.state === 'running' && before !== 'running') {
+      refreshPreview()
+      loadModes() // the keyboard layout is only known once tracking runs
+    }
     if (before === 'running' && engine.state !== 'running') emit('reset')
   }
 
@@ -180,7 +206,7 @@ export function createAgentConnection({
   function loseEngine() {
     const wasRunning = state.engine?.state === 'running'
     previewTicket = ''
-    set({ engine: null, handPresent: false, action: '', previewError: false })
+    set({ engine: null, handPresent: false, action: '', previewError: false, activeMode: 'draw', modeAction: '' })
     if (wasRunning) emit('reset')
   }
 
@@ -188,7 +214,7 @@ export function createAgentConnection({
   function readSession() {
     try {
       const saved = JSON.parse(storage?.getItem(SESSION_KEY) ?? 'null')
-      return saved?.token ? { token: saved.token } : null
+      return saved?.token ? { token: saved.token, systemControl: saved.systemControl === true } : null
     } catch {
       return null
     }
@@ -209,7 +235,7 @@ export function createAgentConnection({
     stopTimers()
     closeSocket()
     loseEngine()
-    set({ connection: 'unpaired', notice, pairingError: '' })
+    set({ connection: 'unpaired', notice, pairingError: '', modes: null, modeSettings: {}, modeError: '', modeNotice: '' })
   }
 
   // --- REST --------------------------------------------------------------------------------------------
@@ -359,6 +385,8 @@ export function createAgentConnection({
         attempts = 0
         set({ connection: 'connected', notice: '' })
         startHeartbeat(ws)
+        loadModes()
+        loadModeSettings()
       } else if (data.state === 'shutting_down') {
         set({ notice: 'The agent is shutting down.' })
       }
@@ -370,6 +398,13 @@ export function createAgentConnection({
     } else if (type === 'engine_status') {
       engineVersion += 1
       setEngine(data)
+    } else if (type === 'mode_changed') {
+      set({
+        activeMode: data.mode,
+        modeNotice: MODE_ENDED[data.reason] ?? '',
+        modes: state.modes ? state.modes.map((m) => ({ ...m, active: m.id === data.mode })) : state.modes,
+      })
+      if (data.mode === 'keyboard') loadModes()
     } else if (type === 'hand_detected') {
       set({ handPresent: true })
     } else if (type === 'hand_lost') {
@@ -443,14 +478,15 @@ export function createAgentConnection({
     attemptConnect()
   }
 
-  async function pair(code) {
+  async function pair(code, { systemControl = false } = {}) {
     if (state.pairing) return
     const mine = generation
     set({ pairing: true, pairingError: '' })
     try {
-      const data = await request('POST', '/session', { body: { code: String(code).trim() } })
+      const body = { code: String(code).trim(), system_control: Boolean(systemControl) }
+      const data = await request('POST', '/session', { body })
       if (mine !== generation) return
-      saveSession({ token: data.session.token })
+      saveSession({ token: data.session.token, systemControl: (data.session.scopes ?? []).includes('system') })
       wasConnected = false
       set({ pairing: false, notice: '' })
       openSocket()
@@ -461,12 +497,14 @@ export function createAgentConnection({
         scheduleRetry()
         return
       }
-      const text =
-        error.status === 429
-          ? `Too many wrong codes. Try again in ${error.retryAfter || 60} seconds.`
-          : error.status === 401
-            ? 'That code is not right. Look at the terminal where the agent is running.'
-            : error.message
+      let text = error.message
+      if (error.code === 'system_control_disabled') {
+        text = 'The agent was started without system control. Stop it and start it again with: python server.py --allow-system-control'
+      } else if (error.status === 429) {
+        text = `Too many wrong codes. Try again in ${error.retryAfter || 60} seconds.`
+      } else if (error.status === 401) {
+        text = 'That code is not right. Look at the terminal where the agent is running.'
+      }
       set({ pairing: false, pairingError: text })
     }
   }
@@ -530,12 +568,96 @@ export function createAgentConnection({
     userClosed = false
     wasConnected = false
     set({
+      modes: null,
+      modeSettings: {},
+      modeError: '',
+      modeNotice: '',
       connection: 'unpaired',
       pairingError: '',
       notice: ended
         ? 'Disconnected. Enter the pairing code to connect again.'
         : 'Disconnected here, but the agent could not be reached to end the session. Restarting the agent ends it.',
     })
+  }
+
+  // --- modes ---------------------------------------------------------------------------------------------
+  function modeProblem(error) {
+    if (error.status === 401) {
+      sessionEnded('Your pairing ended. Enter the pairing code again.')
+      return null
+    }
+    return error.code === 'unreachable' ? 'Can’t reach the agent.' : error.message
+  }
+
+  async function loadModes() {
+    if (!session) return
+    const mine = generation
+    try {
+      const data = await request('GET', '/modes')
+      if (mine !== generation) return
+      set({ modes: data.modes, activeMode: data.active })
+    } catch (error) {
+      if (mine !== generation) return
+      const text = modeProblem(error)
+      if (text !== null) set({ modeError: text })
+    }
+  }
+
+  async function loadModeSettings() {
+    if (!session) return
+    const mine = generation
+    try {
+      const data = await request('GET', '/modes/settings')
+      if (mine !== generation) return
+      set({ modeSettings: data.settings })
+    } catch (error) {
+      if (mine !== generation) return
+      const text = modeProblem(error)
+      if (text !== null) set({ modeError: text })
+    }
+  }
+
+  // Switch to a mode. Only ids from the agent's own list are sent, so nothing else can be asked for.
+  async function activateMode(id) {
+    if (state.connection !== 'connected' || state.modeAction) return
+    if (typeof id !== 'string' || !state.modes?.some((m) => m.id === id)) return
+    const mine = generation
+    set({ modeAction: id, modeError: '', modeNotice: '' })
+    try {
+      const data = await request('POST', `/modes/${encodeURIComponent(id)}/activate`)
+      if (mine !== generation) return
+      set({ modeAction: '', activeMode: data.engine?.mode ?? id })
+      loadModes()
+    } catch (error) {
+      if (mine !== generation) return
+      const text = modeProblem(error)
+      if (text !== null) set({ modeAction: '', modeError: text })
+    }
+  }
+
+  const returnToDraw = () => activateMode('draw')
+
+  // Change a mode's settings. The agent checks them again and answers with what it kept.
+  async function saveModeSettings(mode, values) {
+    if (state.connection !== 'connected' || !state.modeSettings[mode]) return false
+    const mine = generation
+    set({ modeError: '' })
+    try {
+      const data = await request('PATCH', `/modes/${encodeURIComponent(mode)}/settings`, { body: values })
+      if (mine !== generation) return false
+      set({
+        modeSettings: {
+          ...state.modeSettings,
+          [mode]: { ...state.modeSettings[mode], values: data.values },
+        },
+      })
+      return true
+    } catch (error) {
+      if (mine !== generation) return false
+      const text = modeProblem(error)
+      if (text !== null) set({ modeError: text })
+      return false
+    }
   }
 
   // The page is going away (another page, or the tab closes): give the camera back.
@@ -561,6 +683,9 @@ export function createAgentConnection({
     disconnect,
     release,
     refreshPreview,
+    activateMode,
+    returnToDraw,
+    saveModeSettings,
     getSnapshot: () => state,
     subscribe(listener) {
       listeners.add(listener)

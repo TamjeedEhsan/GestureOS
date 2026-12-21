@@ -3,6 +3,8 @@ import { createDrawingController } from '../../lib/gestureBindings.js'
 import { createHandPainter } from '../../lib/handPainter.js'
 import AgentOverlay from './AgentOverlay.jsx'
 import { EmptyHint, GestureBadge } from './CameraHints.jsx'
+import KeyboardOverlay from './KeyboardOverlay.jsx'
+import ModeHud from './ModeHud.jsx'
 import './CameraScreen.css'
 
 // The big screen in the middle of the Studio. Three layers sit on top of each other:
@@ -121,8 +123,12 @@ function CameraScreen({ agent, drawing, tool, onCommand, notice }) {
         </>
       )}
 
-      {running && <GestureBadge on={on} erase={tool.erase} />}
-      {running && handPresent && <EmptyHint drawing={drawing} />}
+      {running && agent.activeMode === 'draw' && <GestureBadge on={on} erase={tool.erase} />}
+      {running && agent.activeMode === 'draw' && handPresent && <EmptyHint drawing={drawing} />}
+      {running && <ModeHud on={on} mode={agent.activeMode} />}
+      {running && agent.activeMode === 'keyboard' && (
+        <KeyboardOverlay on={on} layout={agent.modes?.find((m) => m.id === 'keyboard')?.layout} />
+      )}
 
       {notice && (
         <span key={notice} className="camera-screen__notice" role="status">
