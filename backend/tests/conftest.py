@@ -89,7 +89,7 @@ def world(monkeypatch):
     monkeypatch.setitem(sys.modules, "mediapipe", mediapipe)
     monkeypatch.delitem(sys.modules, "hand_tracking", raising=False)   # re-import with the fake
 
-    import camera_stream
+    import camera
 
     class FakeCapture:
         def __init__(self, *args):
@@ -116,7 +116,7 @@ def world(monkeypatch):
             state["open_now"] -= 1
             state["released"] = True
 
-    monkeypatch.setattr(camera_stream.cv2, "VideoCapture", FakeCapture)
+    monkeypatch.setattr(camera.cv2, "VideoCapture", FakeCapture)
 
     # Optionally pretend the hand is in a given pose, whatever the fake points look like.
     import hand_tracking
@@ -145,3 +145,49 @@ def make_hand(world):
         return Hand([[i, *points[i]] for i in range(21)], list(fingers), w, h)
 
     return build
+
+
+# --- the agent (API) ---------------------------------------------------------------------------
+PAIRING_CODE = "ABCD-2345"
+
+
+@pytest.fixture
+def service(world, system):
+    """A real TrackingService on the fake webcam and fake MediaPipe, allowed to use the fake computer."""
+    from tracking_service import TrackingService
+    svc = TrackingService(system=system, idle_grace=None)
+    yield svc
+    svc.shutdown()
+
+
+@pytest.fixture
+def sessions():
+    from security import SessionStore
+    return SessionStore(allow_system_control=True, code=PAIRING_CODE, lockout_seconds=60)
+
+
+@pytest.fixture
+def client(service, sessions):
+    """A test client for the whole agent. Pretends to be a browser tab on the allowed origin."""
+    from fastapi.testclient import TestClient
+    from server import ALLOWED_ORIGINS, create_app
+    app = create_app(service=service, sessions=sessions)
+    with TestClient(app, base_url="http://127.0.0.1:8000", headers={"origin": ALLOWED_ORIGINS[0]}) as test_client:
+        yield test_client
+
+
+def pair(client, system_control=False):
+    """Pair with the agent. Returns (session dict, headers to send with later requests)."""
+    reply = client.post("/api/v1/session", json={"code": PAIRING_CODE, "system_control": system_control})
+    assert reply.status_code == 201, reply.text
+    session = reply.json()["session"]
+    return session, {"Authorization": f"Bearer {session['token']}"}
+
+
+def wait_for(condition, seconds=3):
+    end = time.time() + seconds
+    while time.time() < end:
+        if condition():
+            return True
+        time.sleep(0.01)
+    return False

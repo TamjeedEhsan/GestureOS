@@ -32,6 +32,16 @@ logger = logging.getLogger(__name__)
 
 MODES = ("draw", "keyboard", "mouse", "volume", "zoom", "media")
 
+# What the API tells the page about each mode: (name, one-line description).
+MODE_INFO = {
+    "draw": ("Draw", "Draw in the air with your index finger. Hold a fist to undo, an open hand to redo."),
+    "keyboard": ("Keyboard", "Type on an on-screen keyboard: hover a key with your index finger and pinch."),
+    "mouse": ("Mouse", "Move the cursor with your index finger. Pinch thumb and index to click."),
+    "volume": ("Volume", "Set the computer volume with the distance between thumb and index finger."),
+    "zoom": ("Zoom", "Zoom the screen with the distance between thumb and index finger."),
+    "media": ("Media", "Hold a hand shape to play or pause, or to skip to the next or previous track."),
+}
+
 # These change things on the real computer. They need a SystemControl, and they only run
 # while the engine is "armed", so nothing happens to the computer by accident.
 SYSTEM_MODES = ("mouse", "volume", "zoom", "media")
