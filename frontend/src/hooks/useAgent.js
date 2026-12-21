@@ -1,73 +1,40 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
+import { createAgentConnection } from '../lib/agentConnection.js'
 
-const AGENT_URL = 'ws://127.0.0.1:8000/ws'
-
-// Connects to the GestureOS agent (the Python server on this computer) and asks it
-// to switch the camera on. Calls onFrame(frame) for every camera frame.
+// Connects this page to the GestureOS agent for as long as the Studio is open.
+// All the networking lives in lib/agentConnection.js; this hook only joins it to React.
 //
-// Returns:
-//   status  'connecting' | 'starting' | 'live' | 'offline' | 'error'
-//   message the agent's error text, when status is 'error'
-//   retry   call it to try connecting again
-export function useAgent(onFrame) {
-  const [status, setStatus] = useState('connecting')
-  const [message, setMessage] = useState('')
-  const [attempt, setAttempt] = useState(0)
-
-  // Frames arrive about 30 times a second. Keeping onFrame in a ref means the page
-  // does not have to render again for every single frame.
-  const onFrameRef = useRef(onFrame)
-  useEffect(() => {
-    onFrameRef.current = onFrame
-  }, [onFrame])
+// The page re-renders when something meaningful changes (connected, camera on or off, hand
+// appeared or lost). Camera messages arrive about 30 times a second and never reach React:
+// they go to handlers added with agent.on(type, handler).
+//
+// enabled: false keeps the page from connecting (and from switching on the camera) at all.
+//
+// Returns the state of the connection (see agentConnection.js) plus:
+//   pair(code), startTracking(), stopTracking(), disconnect(), connect(), retryNow(), on(type, handler)
+export function useAgent({ enabled = true } = {}) {
+  const [agent] = useState(createAgentConnection)
+  const state = useSyncExternalStore(agent.subscribe, agent.getSnapshot)
 
   useEffect(() => {
-    let socket = null
-    let closedByUs = false
-
-    // Wait a moment before connecting. In development, React runs effects twice
-    // (set up, clean up, set up again). The first run is cleaned up before this timer
-    // fires, so the camera is not switched on and off for nothing.
-    const timer = setTimeout(() => {
-      socket = new WebSocket(AGENT_URL)
-
-      socket.onmessage = (event) => {
-        const data = JSON.parse(event.data)
-        if (data.type === 'hello') {
-          setStatus('starting')
-          socket.send(JSON.stringify({ type: 'start' }))
-        } else if (data.type === 'frame') {
-          setStatus('live')
-          onFrameRef.current?.(data)
-        } else if (data.type === 'error') {
-          setMessage(data.message)
-          setStatus('error')
-        }
-      }
-
-      socket.onclose = () => {
-        if (closedByUs) return
-        setStatus((current) => (current === 'error' ? 'error' : 'offline'))
-      }
-    }, 50)
-
+    if (!enabled) return undefined
+    agent.connect()
+    // pagehide also covers closing the tab, where React does not get to clean up
+    window.addEventListener('pagehide', agent.release)
     return () => {
-      closedByUs = true
-      clearTimeout(timer)
-      if (socket) {
-        if (socket.readyState === WebSocket.OPEN) {
-          socket.send(JSON.stringify({ type: 'stop' })) // switches the camera off
-        }
-        socket.close()
-      }
+      window.removeEventListener('pagehide', agent.release)
+      agent.release() // gives the camera back
     }
-  }, [attempt])
+  }, [agent, enabled])
 
-  const retry = useCallback(() => {
-    setStatus('connecting')
-    setMessage('')
-    setAttempt((n) => n + 1)
-  }, [])
-
-  return { status, message, retry }
+  return {
+    ...state,
+    pair: agent.pair,
+    startTracking: agent.startTracking,
+    stopTracking: agent.stopTracking,
+    disconnect: agent.disconnect,
+    connect: agent.connect,
+    retryNow: agent.retryNow,
+    on: agent.on,
+  }
 }

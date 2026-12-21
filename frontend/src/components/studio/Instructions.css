@@ -46,3 +46,20 @@
   font-size: 0.85rem;
   line-height: 1.35;
 }
+
+/* Modes that are not built yet: shown, but clearly not available */
+.instructions__item--soon {
+  opacity: 0.55;
+}
+
+.instructions__soon {
+  margin-left: var(--space-2);
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--color-border);
+  color: var(--color-text-subtle);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}

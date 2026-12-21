@@ -1,16 +1,17 @@
 import './Instructions.css'
 
 // Everything is data, so adding a key later means adding one line here.
+// soon: true marks a mode that is not built yet. It is shown dimmed and does nothing.
 const GROUPS = {
   modes: {
     title: 'Modes',
     items: [
       { key: 'D', name: 'Draw', hint: 'Index finger up to draw' },
-      { key: 'K', name: 'Keyboard', hint: 'Hover a key, pinch to type' },
-      { key: 'M', name: 'Mouse', hint: 'Index moves, pinch clicks' },
-      { key: 'V', name: 'Volume', hint: 'Pinch to set, pinky up to lock' },
-      { key: 'Z', name: 'Zoom', hint: 'Pinch to set, pinky up to lock' },
-      { key: 'P', name: 'Media', hint: 'Palm plays, index skips' },
+      { key: 'K', name: 'Keyboard', hint: 'Hover a key, pinch to type', soon: true },
+      { key: 'M', name: 'Mouse', hint: 'Index moves, pinch clicks', soon: true },
+      { key: 'V', name: 'Volume', hint: 'Pinch to set, pinky up to lock', soon: true },
+      { key: 'Z', name: 'Zoom', hint: 'Pinch to set, pinky up to lock', soon: true },
+      { key: 'P', name: 'Media', hint: 'Palm plays, index skips', soon: true },
     ],
   },
   canvas: {
@@ -33,10 +34,13 @@ function Instructions({ group }) {
       <h2 className="instructions__title">{title}</h2>
       <ul className="instructions__list">
         {items.map((item) => (
-          <li key={item.key} className="instructions__item">
+          <li key={item.key} className={`instructions__item ${item.soon ? 'instructions__item--soon' : ''}`}>
             <kbd className="instructions__key">{item.key}</kbd>
             <span>
-              <span className="instructions__name">{item.name}</span>
+              <span className="instructions__name">
+                {item.name}
+                {item.soon && <span className="instructions__soon">Soon</span>}
+              </span>
               <span className="instructions__hint">{item.hint}</span>
             </span>
           </li>

@@ -1,0 +1,103 @@
+.agent-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.agent-bar__row {
+  min-height: 2.6rem; /* the bar keeps its height when the buttons come and go */
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.agent-bar__chips,
+.agent-bar__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.agent-bar__actions {
+  gap: var(--space-3);
+}
+
+.agent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.agent-chip__dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #aab2a2;
+}
+
+.agent-chip--good .agent-chip__dot {
+  background: var(--lime);
+  outline: 1px solid rgba(79, 98, 54, 0.55);
+  box-shadow: 0 0 0 3px rgba(200, 241, 105, 0.45);
+}
+
+.agent-chip--busy .agent-chip__dot {
+  background: var(--orange);
+  animation: agent-pulse 1.1s ease-in-out infinite;
+}
+
+.agent-chip--warn .agent-chip__dot {
+  background: var(--orange);
+}
+
+.agent-chip--bad .agent-chip__dot {
+  background: var(--coral);
+}
+
+@keyframes agent-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.agent-bar__link {
+  padding: var(--space-1) 0;
+  border: 0;
+  background: none;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: 0.9rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.agent-bar__link:hover:not(:disabled) {
+  color: var(--color-text);
+}
+
+.agent-bar__link:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.agent-bar__error {
+  margin: 0;
+  color: var(--coral);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-chip--busy .agent-chip__dot {
+    animation: none;
+  }
+}

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
+import AgentStatusBar from '../components/studio/AgentStatusBar.jsx'
 import CameraScreen from '../components/studio/CameraScreen.jsx'
 import ColorPalette from '../components/studio/ColorPalette.jsx'
 import Instructions from '../components/studio/Instructions.jsx'
+import { useAgent } from '../hooks/useAgent.js'
 import { createDrawing } from '../lib/drawing.js'
 import { CUSTOM_ID, DEFAULT_CUSTOM_COLOR, PALETTE } from '../lib/palette.js'
 import './StudioPage.css'
@@ -20,6 +22,9 @@ function StudioPage() {
   const [customColor, setCustomColor] = useState(DEFAULT_CUSTOM_COLOR)
   const [drawing] = useState(createDrawing)
   const [notice, setNotice] = useState('')
+
+  // The connection to the Python agent. It only connects once a mode has been chosen.
+  const agent = useAgent({ enabled: Boolean(mode) })
 
   // What the pen draws with: a color, or the eraser
   const tool = useMemo(() => {
@@ -91,7 +96,10 @@ function StudioPage() {
         </aside>
 
         <div className="studio__center">
-          <CameraScreen drawing={drawing} tool={tool} onCommand={runCommand} notice={notice} />
+          <div className="studio__stage">
+            <AgentStatusBar agent={agent} />
+            <CameraScreen agent={agent} drawing={drawing} tool={tool} onCommand={runCommand} notice={notice} />
+          </div>
           <ColorPalette
             selectedId={colorId}
             onSelect={setColorId}
