@@ -164,29 +164,6 @@ OpenAPI page at `/api/v1/docs`, for development only). The page expects port 800
 
 Developed and tested with Python 3.11, FastAPI 0.168, Starlette 1.11, uvicorn 0.58, pydantic 2.14, pyautogui 0.9.54.
 
-## Performance
-
-Measured with `python benchmark.py` on the author's Windows laptop (1280x720 webcam, MediaPipe hands at model complexity 0,
-10 seconds, steps run one after another):
-
-| Step | Average | Slowest 1% |
-|---|---|---|
-| Camera read (waiting for the next picture) | 20.0 ms | 78.4 ms |
-| Hand tracking and gestures | 26.8 ms | 52.5 ms |
-| JPEG preview | 3.7 ms | 8.2 ms |
-| Whole frame | 50.6 ms | 98.2 ms |
-
-That is about **20 frames per second** on this laptop. What was learned:
-
-* **MediaPipe is the main cost** (17 to 33 ms per frame, depending on how busy the CPU is). Giving it a smaller picture (640 wide)
-  saved only about 2 ms, so the picture size is not the problem.
-* **The webcam alone delivers 25 to 28 pictures per second** (`python benchmark.py camera`), and fewer while the CPU is busy
-  with tracking. Webcams slow down in dim light, so a brighter room helps.
-* **Tried and removed:** reading the camera in a background thread, and asking the webcam for MJPG at 30 fps. Neither changed the
-  measured frame rate (19.7, then 19.8 frames per second), so the simpler code was kept.
-
-Run the benchmark on your own computer: the numbers depend on the CPU, the camera and the light.
-
 ## More documentation
 
 * [docs/API.md](docs/API.md): REST endpoints, WebSocket messages, errors, security rules
