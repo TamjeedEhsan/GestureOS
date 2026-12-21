@@ -23,6 +23,24 @@ the machine.
 
 ## Application
 
+### Home
+
+Choose how many hands to use. One hand is ready today.
+
+![Home page](docs/media/landing.png)
+
+### Pairing
+
+Pair the browser with the local agent using a one-time code. Computer control is opt-in.
+
+![Pairing screen](docs/media/pairing.png)
+
+### Modes
+
+Six modes, each with its gestures listed on its card. Computer modes ask for permission first.
+
+![Modes panel](docs/media/modes.png)
+
 ### Drawing
 
 Draw in the air with your index finger.
